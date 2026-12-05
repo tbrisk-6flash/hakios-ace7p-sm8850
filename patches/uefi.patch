@@ -1,0 +1,1236 @@
+diff --git a/BootShim/BootShim.S b/BootShim/BootShim.S
+index 3c3b17bb..ac4d758a 100644
+--- a/BootShim/BootShim.S
++++ b/BootShim/BootShim.S
+@@ -17,6 +17,7 @@ _StackSize:
+ #endif
+ 
+ _Start:
++  bl    _ArmReset       /* Clean D-cache to DDR, disable MMU and caches */
+   mov   x4, x1
+   ldr   x5, =FD_BASE
+   cmp   x4, x5
+@@ -57,6 +58,62 @@ _Entry:
+ _Dead:
+   b     _Dead
+ 
++/*
++  Clean & invalidate D-cache by set/way, then disable MMU/caches at EL1.
++  Safe to call even if MMU is already off.
++*/
++_ArmReset:
++  dsb   sy
++  mrs   x0, clidr_el1
++  lsr   x3, x0, #23
++  and   x3, x3, #0x7            /* LoC */
++  cbz   x3, 3f
++  mov   x10, #0
++2:
++  add   x9, x10, x10, lsl #1
++  lsr   x11, x0, x9
++  and   x11, x11, #0x7
++  cbz   x11, 1f
++  msr   csselr_el1, x10
++  isb
++  mrs   x2, ccsidr_el1
++  and   w4, w2, #7
++  add   w4, w4, #4              /* line size shift */
++  lsr   w5, w2, #3
++  and   w5, w5, #0x3ff          /* max way */
++  clz   w7, w5
++  lsr   w6, w2, #13
++  and   w6, w6, #0x7fff         /* max set */
++8:
++  mov   x8, x5
++9:
++  lsl   x12, x8, x7
++  lsl   x13, x6, x4
++  add   x12, x12, x13
++  dc    cisw, x12
++  subs  x8, x8, #1
++  b.ge  9b
++  subs  x6, x6, #1
++  b.ge  8b
++1:
++  add   x10, x10, #1
++  cmp   x10, x3
++  b.ne  2b
++3:
++  msr   csselr_el1, xzr
++  dsb   sy
++  isb
++  mrs   x0, sctlr_el1
++  bic   x0, x0, #1              /* M   */
++  bic   x0, x0, #(1 << 2)       /* C   */
++  bic   x0, x0, #(1 << 12)      /* I   */
++  msr   sctlr_el1, x0
++  isb
++  tlbi  vmalle1
++  dsb   sy
++  isb
++  ret
++
+ .text
+ .align 4
+ 
+diff --git a/BootShim/Makefile b/BootShim/Makefile
+index 1aa5912b..b1c5fba4 100644
+--- a/BootShim/Makefile
++++ b/BootShim/Makefile
+@@ -10,6 +10,6 @@ BootShim.bin: BootShim.elf
+ 	$(OBJCOPY) -O binary $< $@
+ 
+ BootShim.elf: BootShim.S
+-	$(CC) ${CFLAGS} -c $< -o $@ -DREQUIRES_KERNEL_HEADER=$(REQUIRES_KERNEL_HEADER) -DFD_BASE=$(FD_BASE) -DFD_SIZE=$(FD_SIZE)
++	$(CC) ${CFLAGS} -c $< -o $@ -DREQUIRES_KERNEL_HEADER=$(REQUIRES_KERNEL_HEADER) -DFD_BASE=$(FD_BASE) -DFD_SIZE=$(FD_SIZE) -DPAYLOAD_BASE=$(PAYLOAD_BASE)
+ 
+ BootShim.S:
+diff --git a/Platforms/OnePlus/ktmPkg/Include/APRIORI.inc b/Platforms/OnePlus/ktmPkg/Include/APRIORI.inc
+index 568c74eb..1a562e94 100644
+--- a/Platforms/OnePlus/ktmPkg/Include/APRIORI.inc
++++ b/Platforms/OnePlus/ktmPkg/Include/APRIORI.inc
+@@ -3,7 +3,7 @@ APRIORI DXE {
+   INF MdeModulePkg/Universal/PCD/Dxe/Pcd.inf
+   INF QcomPkg/Drivers/IortDtDxe/IortDtDxe.inf
+ 
+-  INF Binaries/dodge/QcomPkg/Drivers/EnvDxe/EnvDxeEnhanced.inf
++  INF Binaries/ktm/QcomPkg/Drivers/EnvDxe/EnvDxeEnhanced.inf
+ 
+   INF MdeModulePkg/Universal/ReportStatusCodeRouter/RuntimeDxe/ReportStatusCodeRouterRuntimeDxe.inf
+   INF MdeModulePkg/Universal/StatusCodeHandler/RuntimeDxe/StatusCodeHandlerRuntimeDxe.inf
+@@ -13,54 +13,54 @@ APRIORI DXE {
+   INF EmbeddedPkg/MetronomeDxe/MetronomeDxe.inf
+   INF ArmPkg/Drivers/TimerDxe/TimerDxe.inf
+ 
+-  INF Binaries/dodge/QcomPkg/Drivers/SmemDxe/SmemDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/DALSYSDxe/DALSYSDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/HWIODxe/HWIODxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/ChipInfoDxe/ChipInfoDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/PlatformInfoDxe/PlatformInfoDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/HALIOMMUDxe/HALIOMMUDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/ULogDxe/ULogDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/IPCCDxe/IPCCDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/CmdDbDxe/CmdDbDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/PwrUtilsDxe/PwrUtilsDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/NpaDxe/NpaDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/RpmhDxe/RpmhDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/MailboxDxe/MailboxDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/QcomScmiDxe/QcomScmiDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/VcsDxe/VcsDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/ClockDxe/ClockDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/ICBDxe/ICBDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/ShmBridgeDxe/ShmBridgeDxeLA.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/TzDxe/ScmDxeCompat.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/TLMMDxe/TLMMDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/QupDxe/QupDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/I2CDxe/I2CDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/SPMIDxe/SPMIDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/SmemDxe/SmemDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/DALSYSDxe/DALSYSDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/HWIODxe/HWIODxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/ChipInfoDxe/ChipInfoDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/PlatformInfoDxe/PlatformInfoDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/HALIOMMUDxe/HALIOMMUDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/ULogDxe/ULogDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/IPCCDxe/IPCCDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/CmdDbDxe/CmdDbDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/PwrUtilsDxe/PwrUtilsDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/NpaDxe/NpaDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/RpmhDxe/RpmhDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/MailboxDxe/MailboxDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/QcomScmiDxe/QcomScmiDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/VcsDxe/VcsDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/ClockDxe/ClockDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/ICBDxe/ICBDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/ShmBridgeDxe/ShmBridgeDxeLA.inf
++  INF Binaries/ktm/QcomPkg/Drivers/TzDxe/ScmDxeCompat.inf
++  INF Binaries/ktm/QcomPkg/Drivers/TLMMDxe/TLMMDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/QupDxe/QupDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/I2CDxe/I2CDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/SPMIDxe/SPMIDxe.inf
+ 
+   INF MdeModulePkg/Universal/ResetSystemRuntimeDxe/ResetSystemRuntimeDxe.inf
+ 
+-  INF Binaries/dodge/QcomPkg/Drivers/PmicDxe/PmicDxeLa.inf
++  INF Binaries/ktm/QcomPkg/Drivers/PmicDxe/PmicDxeLa.inf
+ 
+   INF MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
+   INF MdeModulePkg/Universal/Disk/PartitionDxe/PartitionDxe.inf
+   INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
+ 
+-  INF Binaries/dodge/QcomPkg/Drivers/SdccDxe/SdccDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/UFSDxe/UFSDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/SdccDxe/SdccDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/UFSDxe/UFSDxe.inf
+ 
+   INF FatPkg/EnhancedFatDxe/Fat.inf
+ 
+-  INF Binaries/dodge/QcomPkg/Drivers/TzDxe/TzDxeLA.inf
++  INF Binaries/ktm/QcomPkg/Drivers/TzDxe/TzDxeLA.inf
+ 
+   INF MdeModulePkg/Universal/Variable/RuntimeDxe/VariableRuntimeDxe.inf
+ 
+-  INF Binaries/dodge/QcomPkg/Drivers/DDRInfoDxe/DDRInfoDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/OcdtDxe/OplusProject.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/FeatureEnablerDxe/FeatureEnablerDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/PILProxyDxe/PILProxyDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/PILDxe/PILDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/SPSSDxe/SPSSDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/GLinkDxe/GLinkDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/DDRInfoDxe/DDRInfoDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/OcdtDxe/OplusProject.inf
++  INF Binaries/ktm/QcomPkg/Drivers/FeatureEnablerDxe/FeatureEnablerDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/PILProxyDxe/PILProxyDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/PILDxe/PILDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/SPSSDxe/SPSSDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/GLinkDxe/GLinkDxe.inf
+ 
+   INF MdeModulePkg/Universal/WatchdogTimerDxe/WatchdogTimer.inf
+   INF MdeModulePkg/Universal/SecurityStubDxe/SecurityStubDxe.inf
+@@ -72,42 +72,42 @@ APRIORI DXE {
+   INF MdeModulePkg/Universal/HiiDatabaseDxe/HiiDatabaseDxe.inf
+   INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
+ 
+-  INF Binaries/dodge/QcomPkg/Drivers/SPIDxe/SPIDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/PmicGlinkDxe/PmicGlinkDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/UsbPwrCtrlDxe/UsbPwrCtrlDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/QcomChargerDxe/QcomChargerDxeLA.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/ChargerExDxe/ChargerExDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/UsbfnDwc3Dxe/UsbfnDwc3Dxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/XhciPciEmulationDxe/XhciPciEmulationDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/XhciDxe/XhciDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/SPIDxe/SPIDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/PmicGlinkDxe/PmicGlinkDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/UsbPwrCtrlDxe/UsbPwrCtrlDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/QcomChargerDxe/QcomChargerDxeLA.inf
++  INF Binaries/ktm/QcomPkg/Drivers/ChargerExDxe/ChargerExDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/UsbfnDwc3Dxe/UsbfnDwc3Dxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/XhciPciEmulationDxe/XhciPciEmulationDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/XhciDxe/XhciDxe.inf
+ 
+   INF MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusDxe.inf
+   INF MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
+   INF MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageDxe.inf
+ 
+-  INF Binaries/dodge/QcomPkg/Drivers/UsbMsdDxe/UsbMsdDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/UsbDeviceDxe/UsbDeviceDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/UsbConfigDxe/UsbConfigDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/ButtonsDxe/ButtonsDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/TsensDxe/TsensDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/UsbMsdDxe/UsbMsdDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/UsbDeviceDxe/UsbDeviceDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/UsbConfigDxe/UsbConfigDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/ButtonsDxe/ButtonsDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/TsensDxe/TsensDxe.inf
+ 
+ !if $(USE_CUSTOM_DISPLAY_DRIVER) == 1
+-  INF Binaries/dodge/QcomPkg/Drivers/DisplayDxe/DisplayDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/DisplayDxe/DisplayDxe.inf
+ !else
+   INF SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
+ !endif
+ 
+ !if $(USE_CUSTOM_DRIVER) == 1
+-  INF Binaries/dodge/QcomPkg/Drivers/CPRDxe/CPRDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/CPRDxe/CPRDxe.inf
+ !endif
+-  INF Binaries/dodge/QcomPkg/Drivers/GpiDxe/GpiDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/UCDxe/UCDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/RNGDxe/RngDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/GpiDxe/GpiDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/UCDxe/UCDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/RNGDxe/RngDxe.inf
+ 
+   INF EmbeddedPkg/SimpleTextInOutSerial/SimpleTextInOutSerial.inf
+   INF MdeModulePkg/Universal/Console/ConPlatformDxe/ConPlatformDxe.inf
+   INF MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf
+   INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf
+ 
+-  INF Binaries/dodge/QcomPkg/Drivers/RscDxe/RscDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/RscDxe/RscDxe.inf
+ }
+diff --git a/Platforms/OnePlus/ktmPkg/Include/DXE.inc b/Platforms/OnePlus/ktmPkg/Include/DXE.inc
+index 15884246..c68bb2e8 100644
+--- a/Platforms/OnePlus/ktmPkg/Include/DXE.inc
++++ b/Platforms/OnePlus/ktmPkg/Include/DXE.inc
+@@ -1,7 +1,7 @@
+   INF MdeModulePkg/Core/Dxe/DxeMain.inf
+   INF MdeModulePkg/Universal/PCD/Dxe/Pcd.inf
+ 
+-  INF Binaries/dodge/QcomPkg/Drivers/EnvDxe/EnvDxeEnhanced.inf
++  INF Binaries/ktm/QcomPkg/Drivers/EnvDxe/EnvDxeEnhanced.inf
+ 
+   INF MdeModulePkg/Universal/ReportStatusCodeRouter/RuntimeDxe/ReportStatusCodeRouterRuntimeDxe.inf
+   INF MdeModulePkg/Universal/StatusCodeHandler/RuntimeDxe/StatusCodeHandlerRuntimeDxe.inf
+@@ -9,9 +9,9 @@
+   INF MdeModulePkg/Core/RuntimeDxe/RuntimeDxe.inf
+   INF MdeModulePkg/Universal/SecurityStubDxe/SecurityStubDxe.inf
+ 
+-  INF Binaries/dodge/QcomPkg/Drivers/ShmBridgeDxe/ShmBridgeDxeLA.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/TzDxe/ScmDxeCompat.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/TzDxe/TzDxeLA.inf
++  INF Binaries/ktm/QcomPkg/Drivers/ShmBridgeDxe/ShmBridgeDxeLA.inf
++  INF Binaries/ktm/QcomPkg/Drivers/TzDxe/ScmDxeCompat.inf
++  INF Binaries/ktm/QcomPkg/Drivers/TzDxe/TzDxeLA.inf
+ 
+   INF MdeModulePkg/Universal/WatchdogTimerDxe/WatchdogTimer.inf
+   INF MdeModulePkg/Universal/CapsuleRuntimeDxe/CapsuleRuntimeDxe.inf
+@@ -24,38 +24,39 @@
+   INF ArmPkg/Drivers/ArmGicDxe/ArmGicDxe.inf
+   INF ArmPkg/Drivers/TimerDxe/TimerDxe.inf
+ 
+-  INF Binaries/dodge/QcomPkg/Drivers/ChipInfoDxe/ChipInfoDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/PlatformInfoDxe/PlatformInfoDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/DALSYSDxe/DALSYSDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/HALIOMMUDxe/HALIOMMUDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/HWIODxe/HWIODxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/I2CDxe/I2CDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/TLMMDxe/TLMMDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/QupDxe/QupDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/PmicDxe/PmicDxeLa.inf
++  INF Binaries/ktm/QcomPkg/Drivers/ChipInfoDxe/ChipInfoDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/PlatformInfoDxe/PlatformInfoDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/DALSYSDxe/DALSYSDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/HALIOMMUDxe/HALIOMMUDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/HWIODxe/HWIODxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/I2CDxe/I2CDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/TLMMDxe/TLMMDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/QupDxe/QupDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/PmicDxe/PmicDxeLa.inf
+ 
+-  INF Binaries/dodge/MdeModulePkg/Universal/DevicePathDxe/DevicePathDxe.inf
+-  INF Binaries/dodge/MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
+-  INF Binaries/dodge/MdeModulePkg/Universal/Disk/PartitionDxe/PartitionDxe.inf
++  INF Binaries/ktm/MdeModulePkg/Universal/DevicePathDxe/DevicePathDxe.inf
++  INF Binaries/ktm/MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
++  INF Binaries/ktm/MdeModulePkg/Universal/Disk/PartitionDxe/PartitionDxe.inf
+   INF FatPkg/EnhancedFatDxe/Fat.inf
+   INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
+ 
+-  INF Binaries/dodge/QcomPkg/Drivers/UFSDxe/UFSDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/CmdDbDxe/CmdDbDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/PwrUtilsDxe/PwrUtilsDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/RpmhDxe/RpmhDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/NpaDxe/NpaDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/ULogDxe/ULogDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/MailboxDxe/MailboxDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/QcomScmiDxe/QcomScmiDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/VcsDxe/VcsDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/ClockDxe/ClockDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/SPMIDxe/SPMIDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/ICBDxe/ICBDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/SmemDxe/SmemDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/UFSDxe/UFSDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/CmdDbDxe/CmdDbDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/PwrUtilsDxe/PwrUtilsDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/RpmhDxe/RpmhDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/NpaDxe/NpaDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/ULogDxe/ULogDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/MailboxDxe/MailboxDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/QcomScmiDxe/QcomScmiDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/VcsDxe/VcsDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/ClockDxe/ClockDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/SPMIDxe/SPMIDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/ICBDxe/ICBDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/SmemDxe/SmemDxe.inf
+   INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
+ 
+-  INF Binaries/dodge/QcomPkg/Drivers/RscDxe/RscDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/RscDxe/RscDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/QcomWDogDxe/QcomWDogDxe.inf
+ 
+   INF EmbeddedPkg/SimpleTextInOutSerial/SimpleTextInOutSerial.inf
+   INF MdeModulePkg/Universal/PrintDxe/PrintDxe.inf
+@@ -64,43 +65,43 @@
+   INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf
+ 
+ !if $(USE_CUSTOM_DISPLAY_DRIVER) == 1
+-  INF Binaries/dodge/QcomPkg/Drivers/CPRDxe/CPRDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/CPRDxe/CPRDxe.inf
+ !endif
+-  #INF Binaries/dodge/QcomPkg/Drivers/GpiDxe/GpiDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/SPIDxe/SPIDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/SdccDxe/SdccDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/FeatureEnablerDxe/FeatureEnablerDxe.inf
++  #INF Binaries/ktm/QcomPkg/Drivers/GpiDxe/GpiDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/SPIDxe/SPIDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/SdccDxe/SdccDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/FeatureEnablerDxe/FeatureEnablerDxe.inf
+ 
+ !if $(USE_CUSTOM_DISPLAY_DRIVER) == 1
+-  INF Binaries/dodge/QcomPkg/Drivers/DisplayDxe/DisplayDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/DisplayDxe/DisplayDxe.inf
+ !else
+   INF SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
+ !endif
+ 
+-  INF Binaries/dodge/QcomPkg/Drivers/ButtonsDxe/ButtonsDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/ChargerExDxe/ChargerExDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/IPCCDxe/IPCCDxe.inf
+-  #INF Binaries/dodge/QcomPkg/Drivers/GLinkDxe/GLinkDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/OcdtDxe/OplusProject.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/PmicGlinkDxe/PmicGlinkDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/QcomChargerDxe/QcomChargerDxeLA.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/UsbPwrCtrlDxe/UsbPwrCtrlDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/TsensDxe/TsensDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/DDRInfoDxe/DDRInfoDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/UsbfnDwc3Dxe/UsbfnDwc3Dxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/XhciPciEmulationDxe/XhciPciEmulationDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/XhciDxe/XhciDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/ButtonsDxe/ButtonsDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/ChargerExDxe/ChargerExDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/IPCCDxe/IPCCDxe.inf
++  #INF Binaries/ktm/QcomPkg/Drivers/GLinkDxe/GLinkDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/OcdtDxe/OplusProject.inf
++  INF Binaries/ktm/QcomPkg/Drivers/PmicGlinkDxe/PmicGlinkDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/QcomChargerDxe/QcomChargerDxeLA.inf
++  INF Binaries/ktm/QcomPkg/Drivers/UsbPwrCtrlDxe/UsbPwrCtrlDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/TsensDxe/TsensDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/DDRInfoDxe/DDRInfoDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/UsbfnDwc3Dxe/UsbfnDwc3Dxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/XhciPciEmulationDxe/XhciPciEmulationDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/XhciDxe/XhciDxe.inf
+ 
+   INF MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusDxe.inf
+   INF MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
+   INF MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageDxe.inf
+ 
+-  INF Binaries/dodge/QcomPkg/Drivers/UsbMsdDxe/UsbMsdDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/UsbDeviceDxe/UsbDeviceDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/UsbConfigDxe/UsbConfigDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/UsbInitDxe/UsbInitDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/UCDxe/UCDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/RNGDxe/RngDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/PILDxe/PILDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/PILProxyDxe/PILProxyDxe.inf
+-  INF Binaries/dodge/QcomPkg/Drivers/SPSSDxe/SPSSDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/UsbMsdDxe/UsbMsdDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/UsbDeviceDxe/UsbDeviceDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/UsbConfigDxe/UsbConfigDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/UsbInitDxe/UsbInitDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/UCDxe/UCDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/RNGDxe/RngDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/PILDxe/PILDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/PILProxyDxe/PILProxyDxe.inf
++  INF Binaries/ktm/QcomPkg/Drivers/SPSSDxe/SPSSDxe.inf
+diff --git a/Platforms/OnePlus/ktmPkg/Include/RAW.inc b/Platforms/OnePlus/ktmPkg/Include/RAW.inc
+index 7faab632..dc37dde2 100644
+--- a/Platforms/OnePlus/ktmPkg/Include/RAW.inc
++++ b/Platforms/OnePlus/ktmPkg/Include/RAW.inc
+@@ -1,456 +1,456 @@
+   FILE FREEFORM = A1E235DE-E825-4591-9623-C43175811826 {
+     SECTION UI = "SecParti.cfg"
+-    SECTION RAW = Binaries/dodge/RawFiles/SecParti.cfg
++    SECTION RAW = Binaries/ktm/RawFiles/SecParti.cfg
+   }
+ 
+ !if $(USE_CUSTOM_DISPLAY_DRIVER) == 1
+   FILE FREEFORM = B4FEDF4D-8A67-45AB-8131-FBCC321E146F {
+     SECTION UI = "Panel_AA545_P_3_A0005_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AA545_P_3_A0005_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AA545_P_3_A0005_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 46636C0A-AB87-4D02-8031-62DDDF7E12CD {
+     SECTION UI = "Panel_AC140_P_1_A0002_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AC140_P_1_A0002_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AC140_P_1_A0002_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = E3C1F108-C876-44B3-A2F0-44090D8E8443 {
+     SECTION UI = "Panel_AC140_S_3_A0014_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AC140_S_3_A0014_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AC140_S_3_A0014_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 5CEBEDE2-4589-46F6-B584-23173C7AE138 {
+     SECTION UI = "Panel_AA569_P_3_A0019_dsc_cmd_evb.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AA569_P_3_A0019_dsc_cmd_evb.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AA569_P_3_A0019_dsc_cmd_evb.xml
+   }
+ 
+   FILE FREEFORM = D0EEE2B1-4C43-4DBB-AB80-D5DBFE688A46 {
+     SECTION UI = "Panel_AA569_P_3_A0019_dsc_cmd_evt.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AA569_P_3_A0019_dsc_cmd_evt.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AA569_P_3_A0019_dsc_cmd_evt.xml
+   }
+ 
+   FILE FREEFORM = C4FC5D74-E29E-4AE7-A754-F35C5E9E703B {
+     SECTION UI = "Panel_AA569_P_3_A0019_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AA569_P_3_A0019_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AA569_P_3_A0019_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 0B0AF12B-FDD5-47D1-82C4-6D0DDD8CE4C2 {
+     SECTION UI = "Panel_BF262_P_3_A0021_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_BF262_P_3_A0021_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_BF262_P_3_A0021_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 94BF98F8-B71B-4676-97A7-CDE898026F0F {
+     SECTION UI = "Panel_AB849_P_3_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AB849_P_3_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AB849_P_3_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 537D2D80-50F1-4530-BA50-8882D3291AC9 {
+     SECTION UI = "Panel_AB849_P_1_A0022_dsc_cmd_t0evt.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AB849_P_1_A0022_dsc_cmd_t0evt.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AB849_P_1_A0022_dsc_cmd_t0evt.xml
+   }
+ 
+   FILE FREEFORM = C4804C9B-F528-452E-AF13-3EFCA6ED4219 {
+     SECTION UI = "Panel_AB849_P_1_A0022_dsc_cmd_bigdc.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AB849_P_1_A0022_dsc_cmd_bigdc.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AB849_P_1_A0022_dsc_cmd_bigdc.xml
+   }
+ 
+   FILE FREEFORM = 81B1B590-0BE6-4065-94DF-593C907ADA6F {
+     SECTION UI = "Panel_AB849_P_1_A0022_dsc_cmd_smalldc.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AB849_P_1_A0022_dsc_cmd_smalldc.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AB849_P_1_A0022_dsc_cmd_smalldc.xml
+   }
+ 
+   FILE FREEFORM = 1F1AFE95-C0C2-4A6E-B7D4-2401328CBC23 {
+     SECTION UI = "Panel_AB849_P_1_A0022_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AB849_P_1_A0022_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AB849_P_1_A0022_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = FB3D0BB0-457D-489A-94E6-10775884E601 {
+     SECTION UI = "Panel_AB849_P_3_dsc_cmd_evt.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AB849_P_3_dsc_cmd_evt.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AB849_P_3_dsc_cmd_evt.xml
+   }
+ 
+   FILE FREEFORM = A55B9759-C2FA-4B49-8426-0ECA7803ADC6 {
+     SECTION UI = "Panel_AB849_P_3_dsc_cmd_dvt.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AB849_P_3_dsc_cmd_dvt.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AB849_P_3_dsc_cmd_dvt.xml
+   }
+ 
+   FILE FREEFORM = 67E024C9-886A-4C8C-B366-15106D740D21 {
+     SECTION UI = "Panel_AA590_P_3_A0020_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AA590_P_3_A0020_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AA590_P_3_A0020_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 8612D2FB-7FC7-479E-833F-91028F691E5C {
+     SECTION UI = "sprconfig_dsi_panel_AC140_S_3_A0014_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/sprconfig_dsi_panel_AC140_S_3_A0014_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/sprconfig_dsi_panel_AC140_S_3_A0014_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 32491FFD-9E7F-4736-9B57-242E360789F2 {
+     SECTION UI = "Panel_AE035_P_3_A0020_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AE035_P_3_A0020_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AE035_P_3_A0020_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = BE71899C-4836-480E-BD9D-A1371936774E {
+     SECTION UI = "Panel_csot_nt36532_2120_3000_dual_dsc_144hz_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_csot_nt36532_2120_3000_dual_dsc_144hz_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_csot_nt36532_2120_3000_dual_dsc_144hz_vid.xml
+   }
+ 
+   FILE FREEFORM = C39B63F5-22AD-4B93-B277-526E6110264A {
+     SECTION UI = "Panel_XN242_P_D_A0024_dsc_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_XN242_P_D_A0024_dsc_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_XN242_P_D_A0024_dsc_vid.xml
+   }
+ 
+   FILE FREEFORM = 6810897B-B490-4695-8318-0A227B09EBEA {
+     SECTION UI = "Panel_AA594_P_7_A0020_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AA594_P_7_A0020_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AA594_P_7_A0020_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 8F8E5EB8-771F-46FC-8A64-D7BD497A6AA6 {
+     SECTION UI = "Panel_AC218_P_3_A0019_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AC218_P_3_A0019_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AC218_P_3_A0019_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = F31BFCFC-7FB1-444B-86F2-8FB071B67037 {
+     SECTION UI = "sprconfig_dsi_panel_AC218_P_3_A0019_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/sprconfig_dsi_panel_AC218_P_3_A0019_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/sprconfig_dsi_panel_AC218_P_3_A0019_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 8C7C8D37-5A54-46B3-A2E4-58E842F2DB9C {
+     SECTION UI = "sprconfig_dsi_panel_AA594_P_7_A0020_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/sprconfig_dsi_panel_AA594_P_7_A0020_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/sprconfig_dsi_panel_AA594_P_7_A0020_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = A912AC5F-B005-4179-BB5B-CBA564035E1B {
+     SECTION UI = "Panel_AA605_P_7_A0020_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AA605_P_7_A0020_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AA605_P_7_A0020_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 866963A5-44EA-4CD9-B962-A898DC591266 {
+     SECTION UI = "Panel_AE096_P_7_A0020_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AE096_P_7_A0020_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AE096_P_7_A0020_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 06EA4A94-C4C7-4FD5-B8FF-DBE312274AC3 {
+     SECTION UI = "Panel_AE096_P_3_A0033_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AE096_P_3_A0033_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AE096_P_3_A0033_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 6A88D9DA-93DF-42F1-972D-6D23D4B67002 {
+     SECTION UI = "Panel_AE096_P_3_A0033_dsc_cmd_dvt02.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AE096_P_3_A0033_dsc_cmd_dvt02.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AE096_P_3_A0033_dsc_cmd_dvt02.xml
+   }
+ 
+   FILE FREEFORM = 7D36A875-1A33-4240-98B4-C292DE3FEB15 {
+     SECTION UI = "Panel_AE096_P_3_A0033_dsc_cmd_dvt03.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_AE096_P_3_A0033_dsc_cmd_dvt03.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_AE096_P_3_A0033_dsc_cmd_dvt03.xml
+   }
+ 
+   FILE FREEFORM = 8CAE2C55-FC5A-410B-812B-8CA22F572F36 {
+     SECTION UI = "Panel_truly_wqxga_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_truly_wqxga_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_truly_wqxga_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 13AC9DC9-0092-4374-AE1A-06FF35950FD0 {
+     SECTION UI = "Panel_truly_wqxga_dsc_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_truly_wqxga_dsc_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_truly_wqxga_dsc_vid.xml
+   }
+ 
+   FILE FREEFORM = FC6315F9-F8FE-4222-A1E3-226DF55D7592 {
+     SECTION UI = "Panel_truly_wqxga_dual_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_truly_wqxga_dual_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_truly_wqxga_dual_cmd.xml
+   }
+ 
+   FILE FREEFORM = 95E7B040-26A2-4511-9ABB-1D95D6DA7082 {
+     SECTION UI = "Panel_truly_wqxga_dual_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_truly_wqxga_dual_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_truly_wqxga_dual_vid.xml
+   }
+ 
+   FILE FREEFORM = 8BC595B7-391A-4A9A-8256-5B9983B30392 {
+     SECTION UI = "Panel_sharp_4k_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_sharp_4k_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_sharp_4k_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 19B58ACD-B1F8-4078-B9A5-A33584B680E2 {
+     SECTION UI = "Panel_sharp_4k_dsc_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_sharp_4k_dsc_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_sharp_4k_dsc_vid.xml
+   }
+ 
+   FILE FREEFORM = 0AE323D6-2EBE-11E8-8349-9BA636A0D80C {
+     SECTION UI = "Panel_sharp_1080p_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_sharp_1080p_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_sharp_1080p_cmd.xml
+   }
+ 
+   FILE FREEFORM = 87273B42-311D-11E8-9324-DFB2DADFC3D1 {
+     SECTION UI = "Panel_truly_1080p_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_truly_1080p_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_truly_1080p_cmd.xml
+   }
+ 
+   FILE FREEFORM = BAFD3200-311D-11E8-8651-0FB3CACF38FB {
+     SECTION UI = "Panel_truly_1080p_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_truly_1080p_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_truly_1080p_vid.xml
+   }
+ 
+   FILE FREEFORM = 88CA5ABF-D0AC-4093-A68C-0CFAE1EF9635 {
+     SECTION UI = "Panel_boe_amoled_wqhd_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_boe_amoled_wqhd_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_boe_amoled_wqhd_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 6523A5C9-91CB-45C0-A2DC-25997CF23369 {
+     SECTION UI = "Panel_boe_amoled_wqhd_dsc_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_boe_amoled_wqhd_dsc_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_boe_amoled_wqhd_dsc_vid.xml
+   }
+ 
+   FILE FREEFORM = D7170685-5965-4B44-9305-37CDB199B9BE {
+     SECTION UI = "Panel_boe_amoled_fhd_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_boe_amoled_fhd_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_boe_amoled_fhd_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 8F276EE4-E75E-4C3B-8BCC-C37771E26478 {
+     SECTION UI = "Panel_nt36860_wqhd_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_nt36860_wqhd_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_nt36860_wqhd_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 6F2D4884-D8A0-11E9-AF7A-D77B1FE990EC {
+     SECTION UI = "Panel_nt36860_wqhd_dsc_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_nt36860_wqhd_dsc_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_nt36860_wqhd_dsc_vid.xml
+   }
+ 
+   FILE FREEFORM = 81CE7295-491D-4E3F-AAA7-AB43FEF2F615 {
+     SECTION UI = "Panel_r66451_60hz_fhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_r66451_60hz_fhd_plus_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_r66451_60hz_fhd_plus_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 8297C793-9861-422C-9F67-D447AF1EA812 {
+     SECTION UI = "Panel_r66451_120hz_fhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_r66451_120hz_fhd_plus_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_r66451_120hz_fhd_plus_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 61156380-EB8A-4618-940F-AB9BDEA1EEC2 {
+     SECTION UI = "Panel_r66451_120hz_fhd_plus_dsc_cmd_hdk.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_r66451_120hz_fhd_plus_dsc_cmd_hdk.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_r66451_120hz_fhd_plus_dsc_cmd_hdk.xml
+   }
+ 
+   FILE FREEFORM = 44B09226-C2B4-45ED-AA6F-6686DB103978 {
+     SECTION UI = "Panel_r66451_120hz_fhd_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_r66451_120hz_fhd_plus_dsc_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_r66451_120hz_fhd_plus_dsc_vid.xml
+   }
+ 
+   FILE FREEFORM = D3F8580C-CCB8-4804-BB03-776E7B542FC2 {
+     SECTION UI = "Panel_secondary_truly_1080p_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_secondary_truly_1080p_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_secondary_truly_1080p_cmd.xml
+   }
+ 
+   FILE FREEFORM = D192FEE9-6A04-4BE8-ABFE-5534E2B457EC {
+     SECTION UI = "Panel_secondary_truly_1080p_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_secondary_truly_1080p_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_secondary_truly_1080p_vid.xml
+   }
+ 
+   FILE FREEFORM = 9874B60A-6B80-4D76-8EEB-7862C780EC03 {
+     SECTION UI = "Panel_r66451_144hz_fhd_plus_dsc_cmd_cphy.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_r66451_144hz_fhd_plus_dsc_cmd_cphy.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_r66451_144hz_fhd_plus_dsc_cmd_cphy.xml
+   }
+ 
+   FILE FREEFORM = BC28E12E-C7E0-47F9-BBF9-0B45ED6F4B18 {
+     SECTION UI = "Panel_r66451_144hz_fhd_plus_dsc_vid_cphy.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_r66451_144hz_fhd_plus_dsc_vid_cphy.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_r66451_144hz_fhd_plus_dsc_vid_cphy.xml
+   }
+ 
+   FILE FREEFORM = 637AD94D-7D9B-4D5F-B420-770B65BECDA8 {
+     SECTION UI = "Panel_r66451_60hz_fhd_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_r66451_60hz_fhd_plus_dsc_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_r66451_60hz_fhd_plus_dsc_vid.xml
+   }
+ 
+   FILE FREEFORM = AE3F9548-010C-4AEC-A9D2-4AE3E16D2F8B {
+     SECTION UI = "Panel_vtdr6130_144hz_fhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_vtdr6130_144hz_fhd_plus_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_vtdr6130_144hz_fhd_plus_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 12372575-2A07-4C4E-BE92-6093A55FED33 {
+     SECTION UI = "Panel_vtdr6130_144hz_fhd_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_vtdr6130_144hz_fhd_plus_dsc_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_vtdr6130_144hz_fhd_plus_dsc_vid.xml
+   }
+ 
+   FILE FREEFORM = 36630E03-0236-4983-ABDE-F982B23419FE {
+     SECTION UI = "Panel_vtdr6130_60hz_fhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_vtdr6130_60hz_fhd_plus_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_vtdr6130_60hz_fhd_plus_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 573FA171-1D5C-4C12-BDC8-19DCEFBBD483 {
+     SECTION UI = "Panel_vtdr6130_60hz_fhd_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_vtdr6130_60hz_fhd_plus_dsc_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_vtdr6130_60hz_fhd_plus_dsc_vid.xml
+   }
+ 
+   FILE FREEFORM = 0A60AF27-D18D-452F-BB8B-1A886F7F6CCC {
+     SECTION UI = "Panel_sharp_120hz_qhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_sharp_120hz_qhd_plus_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_sharp_120hz_qhd_plus_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 81466938-BB9E-43DC-A208-A41BA82A5861 {
+     SECTION UI = "Panel_sharp_120hz_qhd_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_sharp_120hz_qhd_plus_dsc_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_sharp_120hz_qhd_plus_dsc_vid.xml
+   }
+ 
+   FILE FREEFORM = 23EB5E2D-4A4D-4B35-BB7B-BE39D7EE440D {
+     SECTION UI = "Panel_secondary_vtdr6130_144hz_fhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_secondary_vtdr6130_144hz_fhd_plus_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_secondary_vtdr6130_144hz_fhd_plus_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = A413F4E1-50FE-4848-82F1-EFB814608221 {
+     SECTION UI = "Panel_secondary_vtdr6130_144hz_fhd_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_secondary_vtdr6130_144hz_fhd_plus_dsc_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_secondary_vtdr6130_144hz_fhd_plus_dsc_vid.xml
+   }
+ 
+   FILE FREEFORM = EB0A97F6-39DB-41D4-9B3C-CA3BADC144B4 {
+     SECTION UI = "Panel_truly_wqxga_cmd_splitlink.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_truly_wqxga_cmd_splitlink.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_truly_wqxga_cmd_splitlink.xml
+   }
+ 
+   FILE FREEFORM = F4A245C8-940E-4523-A53B-82E3C8BC6970 {
+     SECTION UI = "Panel_r66451_120hz_fhd_plus_dsc_cmd_demura.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_r66451_120hz_fhd_plus_dsc_cmd_demura.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_r66451_120hz_fhd_plus_dsc_cmd_demura.xml
+   }
+ 
+   FILE FREEFORM = 3DE03011-41E8-4353-A4E5-02721E71A0F4 {
+     SECTION UI = "Panel_vtdr6130_144hz_fhd_plus_dsc_cmd_demura.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_vtdr6130_144hz_fhd_plus_dsc_cmd_demura.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_vtdr6130_144hz_fhd_plus_dsc_cmd_demura.xml
+   }
+ 
+   FILE FREEFORM = 0EF4D970-0B59-4AF4-A8F7-F6A239EED792 {
+     SECTION UI = "Panel_vtdr6130_144hz_fhd_plus_dsc_cmd_rfi.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_vtdr6130_144hz_fhd_plus_dsc_cmd_rfi.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_vtdr6130_144hz_fhd_plus_dsc_cmd_rfi.xml
+   }
+ 
+   FILE FREEFORM = 95FA1AB2-A4C8-4891-ABD3-3DE4BAB07680 {
+     SECTION UI = "Panel_rumi_cwb_vga_dsc_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_rumi_cwb_vga_dsc_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_rumi_cwb_vga_dsc_vid.xml
+   }
+ 
+   FILE FREEFORM = 138816EF-44B3-4FA1-9F8C-CA23B0AC72CD {
+     SECTION UI = "Panel_vtdr6130_120hz_fhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_vtdr6130_120hz_fhd_plus_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_vtdr6130_120hz_fhd_plus_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 54603FD1-6CD3-469E-A2FB-D0759525C423 {
+     SECTION UI = "Panel_vtdr6130_120hz_fhd_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_vtdr6130_120hz_fhd_plus_dsc_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_vtdr6130_120hz_fhd_plus_dsc_vid.xml
+   }
+ 
+   FILE FREEFORM = 564F33FA-E572-4678-A575-AF6AC20ED2BD {
+     SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 939DFDDF-82A2-459D-9E28-A38719B059B5 {
+     SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_cmd_cphy.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_cphy.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_cphy.xml
+   }
+ 
+   FILE FREEFORM = 3D2431EB-AD6D-4753-B13C-26D4E7789A2E {
+     SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid.xml
+   }
+ 
+   FILE FREEFORM = 059BCC95-F398-411D-950D-02FD9F224755 {
+     SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_vid_cphy.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_cphy.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_cphy.xml
+   }
+ 
+   FILE FREEFORM = 019F1D56-BF74-49A3-9918-0E8125E101D2 {
+     SECTION UI = "Panel_sec_nt37801_120hz_wqhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_sec_nt37801_120hz_wqhd_plus_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_sec_nt37801_120hz_wqhd_plus_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = 2615FB61-D05F-4C8F-A721-A2EECE2CB4C9 {
+     SECTION UI = "Panel_nt37801_10bit_wqhd_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_nt37801_10bit_wqhd_plus_dsc_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_nt37801_10bit_wqhd_plus_dsc_vid.xml
+   }
+ 
+   FILE FREEFORM = 109E1AFF-D049-4FB5-A072-C46B42EE19A2 {
+     SECTION UI = "Panel_nt37801_10bit_wqhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_nt37801_10bit_wqhd_plus_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_nt37801_10bit_wqhd_plus_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = D8DFD1C2-CA91-4326-8523-80485AE1736B {
+     SECTION UI = "Panel_nt37801_120hz_fhd_plus_dsc_cmd.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_nt37801_120hz_fhd_plus_dsc_cmd.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_nt37801_120hz_fhd_plus_dsc_cmd.xml
+   }
+ 
+   FILE FREEFORM = FFC7B4C7-D596-4E18-BF65-69033EB1950C {
+     SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_cmd_spr.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_spr.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_spr.xml
+   }
+ 
+   FILE FREEFORM = F9E32994-8AF4-4EAC-A863-825DC36B978D {
+     SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_cmd_cphy_demura.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_cphy_demura.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_cphy_demura.xml
+   }
+ 
+   FILE FREEFORM = 3A712E44-C2A4-4D36-95AC-81B3A4505AA4 {
+     SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_vid_cphy_demura.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_cphy_demura.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_cphy_demura.xml
+   }
+ 
+   FILE FREEFORM = F2289587-6D5C-4B42-9596-87188499D6DF {
+     SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_cmd_demura.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_demura.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_demura.xml
+   }
+ 
+   FILE FREEFORM = 1B41CB60-08EB-45BE-9609-7C95A97D81F4 {
+     SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_vid_demura.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_demura.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_demura.xml
+   }
+ 
+   FILE FREEFORM = 2ECFB0AF-93AF-4A3B-B420-43D46F77DF54 {
+     SECTION UI = "Panel_sec_nt37801_120hz_wqhd_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_sec_nt37801_120hz_wqhd_plus_dsc_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_sec_nt37801_120hz_wqhd_plus_dsc_vid.xml
+   }
+ 
+   FILE FREEFORM = E4E05D69-1B86-4FF1-AAB4-F6C570CE0870 {
+     SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_vid_spr.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_spr.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_spr.xml
+   }
+ 
+   FILE FREEFORM = 61D46807-762F-48D8-A4F0-147BFF0F4084 {
+     SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_cmd_demura_nspr.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_demura_nspr.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_demura_nspr.xml
+   }
+ 
+   FILE FREEFORM = 359CB564-3576-4B6B-AB0C-6389B47ECF08 {
+     SECTION UI = "Panel_nt37801_120hz_wqhd_plus_dsc_vid_demura_nspr.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_demura_nspr.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_demura_nspr.xml
+   }
+ 
+   FILE FREEFORM = 37444EDE-BFB1-408E-BB28-2547D983A35E {
+     SECTION UI = "Panel_sec_nt37801_120hz_wqhd_plus_dsc_cmd_nspr.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_sec_nt37801_120hz_wqhd_plus_dsc_cmd_nspr.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_sec_nt37801_120hz_wqhd_plus_dsc_cmd_nspr.xml
+   }
+ 
+   FILE FREEFORM = 94853D8D-4776-45D7-B7B2-11714B0763A0 {
+     SECTION UI = "Panel_sec_nt37801_120hz_wqhd_plus_dsc_vid_nspr.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_sec_nt37801_120hz_wqhd_plus_dsc_vid_nspr.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_sec_nt37801_120hz_wqhd_plus_dsc_vid_nspr.xml
+   }
+ 
+   FILE FREEFORM = 2556DAE8-93E4-4FDF-B00C-1D9B3ECBD0C1 {
+     SECTION UI = "Panel_sec_vtdr6130_144hz_fhd_plus_dsc_vid_rfi.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_sec_vtdr6130_144hz_fhd_plus_dsc_vid_rfi.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_sec_vtdr6130_144hz_fhd_plus_dsc_vid_rfi.xml
+   }
+ 
+   FILE FREEFORM = B037099A-8076-4240-869F-3C3FA45F22BD {
+     SECTION UI = "Panel_sec_vtdr6130_144hz_fhd_plus_dsc_cmd_rfi.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_sec_vtdr6130_144hz_fhd_plus_dsc_cmd_rfi.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_sec_vtdr6130_144hz_fhd_plus_dsc_cmd_rfi.xml
+   }
+ 
+   FILE FREEFORM = 81D00687-181B-4B23-A1CC-85FE6B9E25E6 {
+     SECTION UI = "Panel_sharp_120hz_qhdpipe_plus_dsc_vid.xml"
+-    SECTION RAW = Binaries/dodge/RawFiles/Panel_sharp_120hz_qhdpipe_plus_dsc_vid.xml
++    SECTION RAW = Binaries/ktm/RawFiles/Panel_sharp_120hz_qhdpipe_plus_dsc_vid.xml
+   }
+ 
+   FILE FREEFORM = 03E9256F-E621-48D8-8576-7E3B4FCF2D41 {
+     SECTION UI = "PanelSimConfig.csv"
+-    SECTION RAW = Binaries/dodge/RawFiles/PanelSimConfig.csv
++    SECTION RAW = Binaries/ktm/RawFiles/PanelSimConfig.csv
+   }
+ !endif
+ 
+   FILE FREEFORM = 21E9BDD9-6C3F-4F10-84A5-BBEC322741F1 {
+     SECTION UI = "uefipil.cfg"
+-    SECTION RAW = Binaries/dodge/RawFiles/uefipil.cfg
++    SECTION RAW = Binaries/ktm/RawFiles/uefipil.cfg
+   }
+diff --git a/Platforms/OnePlus/ktmPkg/Library/MemoryMapLib/MemoryMapLib.c b/Platforms/OnePlus/ktmPkg/Library/MemoryMapLib/MemoryMapLib.c
+index dcbf6abe..b936c886 100644
+--- a/Platforms/OnePlus/ktmPkg/Library/MemoryMapLib/MemoryMapLib.c
++++ b/Platforms/OnePlus/ktmPkg/Library/MemoryMapLib/MemoryMapLib.c
+@@ -15,9 +15,9 @@ gMemoryDescriptor[] = {
+   {"PvmFw",              0x824A0000, 0x00100000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+   {"PIL_Reserved",       0x89E00000, 0x19700000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+   {"Display_Demura",     0xA3500000, 0x02C80000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
+-  {"FD_Reserved",        0xA6F00000, 0x00100000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
+-  {"UEFI_FD",            0xA7000000, 0x00300000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
+-  {"UEFI_FD_Reserved",   0xA7300000, 0x00300000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
++  {"FD_Reserved",        0xA7000000, 0x00100000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
++  {"UEFI_FD",            0xA7100000, 0x00300000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
++  {"UEFI_FD_Reserved",   0xA7400000, 0x00200000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
+   {"Info_Blk",           0xA7601000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, RtData, WRITE_BACK_XN},
+   {"MMU_PageTables",     0xA7602000, 0x00003000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+   {"Log_Buffer",         0xA7605000, 0x00008000, AddMem, SYS_MEM, SYS_MEM_CAP, RtData, WRITE_BACK_XN},
+diff --git a/Platforms/OnePlus/ktmPkg/ktm.dsc b/Platforms/OnePlus/ktmPkg/ktm.dsc
+index 6f039121..c5c565c2 100644
+--- a/Platforms/OnePlus/ktmPkg/ktm.dsc
++++ b/Platforms/OnePlus/ktmPkg/ktm.dsc
+@@ -23,7 +23,7 @@
+   BUILD_TARGETS                  = RELEASE|DEBUG
+   SKUID_IDENTIFIER               = DEFAULT
+   FLASH_DEFINITION               = ktmPkg/ktm.fdf
+-  USE_CUSTOM_DISPLAY_DRIVER      = 0
++  USE_CUSTOM_DISPLAY_DRIVER = 0
+ 
+   #
+   # 0 = SM8750-AB
+@@ -82,4 +82,4 @@
+   #
+   # ACPI Tables
+   #
+-  #dodge/AcpiTables.inf
++  #ktm/AcpiTables.inf
+diff --git a/Platforms/OnePlus/ktmPkg/ktm.fdf b/Platforms/OnePlus/ktmPkg/ktm.fdf
+index 00bafd9e..111cd55a 100644
+--- a/Platforms/OnePlus/ktmPkg/ktm.fdf
++++ b/Platforms/OnePlus/ktmPkg/ktm.fdf
+@@ -93,7 +93,7 @@ READ_LOCK_STATUS   = TRUE
+   # ACPI
+   #INF MdeModulePkg/Universal/Acpi/AcpiTableDxe/AcpiTableDxe.inf
+   #INF MdeModulePkg/Universal/Acpi/AcpiPlatformDxe/AcpiPlatformDxe.inf
+-  #INF RuleOverride = ACPITABLE dodge/AcpiTables.inf
++  #INF RuleOverride = ACPITABLE ktm/AcpiTables.inf
+ 
+   # IORT DT
+   INF QcomPkg/Drivers/IortDtDxe/IortDtDxe.inf
+diff --git a/Silicon/Silicium/SiliciumPkg/Drivers/SimpleFbDxe/SimpleFb.c b/Silicon/Silicium/SiliciumPkg/Drivers/SimpleFbDxe/SimpleFb.c
+index 7264cf3e..e50b0892 100644
+--- a/Silicon/Silicium/SiliciumPkg/Drivers/SimpleFbDxe/SimpleFb.c
++++ b/Silicon/Silicium/SiliciumPkg/Drivers/SimpleFbDxe/SimpleFb.c
+@@ -296,6 +296,29 @@ RegisterFrameBuffer (
+     ASSERT_EFI_ERROR (Status);
+   }
+ 
++  //
++  // [PROBE] 清屏为黑，并在最顶部画一条白带作为「SimpleFb 已执行」的基准标记
++  //   顶部白带     => 本驱动执行到了
++  //   顶部白带+绿块 => 后面的 MarkerDxe 也执行到了
++  //
++  {
++    UINT32          *Pixels = (UINT32 *)(UINTN)BaseAddress;
++    UINTN            Index;
++    UINTN            Total;
++    UINTN            X, Y;
++
++    Total = (UINTN)Width * (UINTN)Height;
++    for (Index = 0; Index < Total; Index++) {
++      Pixels[Index] = 0x00000000;
++    }
++
++    for (Y = 0; Y < 40; Y++) {
++      for (X = 0; X < Width; X++) {
++        Pixels[Y * Width + X] = 0x00FFFFFF;
++      }
++    }
++  }
++
+   return EFI_SUCCESS;
+ 
+ cleanup:
+diff --git a/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c b/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c
+index f5bff326..b7a0bdfc 100644
+--- a/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c
++++ b/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c
+@@ -19,6 +19,8 @@
+ #include <Library/BootGraphics.h>
+ #include <Library/PrintLib.h>
+ 
++#include <Protocol/GraphicsOutput.h>
++
+ #include <Configuration/BootDevices.h>
+ 
+ #include "BootManager.h"
+@@ -204,27 +206,102 @@ PlatformBootManagerUnableToBoot ()
+ {
+   EFI_STATUS Status;
+ 
+-  // Nothing else to boot: hand over to the XNU loader (does not return)
+-  XnuLoaderMain ();
+-
+   // Execute Secondary Unable To Boot
+   DeviceBootManagerUnableToBoot ();
+ 
++  // If BootShim delivered an "XNUP" payload it now sits at XNU_PAYLOAD_BASE.
++  // Hand over to the XNU loader, which starts "loader.efi" straight from RAM
++  // (no storage driver required). Does not return when the payload is valid.
++  if (*(volatile UINT32 *)(UINTN)XNU_PAYLOAD_BASE == XNU_PAYLOAD_MAGIC) {
++    XnuLoaderMain ();
++  }
++
+   // Display No Boot OS Logo
+   Status = DisplayBootGraphic (BG_NO_BOOT_OS);
+   if (EFI_ERROR (Status)) {
+     DEBUG ((EFI_D_ERROR, "%a: Failed to Display No Boot OS Logo! Status = %r\n", __FUNCTION__, Status));
+-    Print (L"No Operating System Found! Please make sure that an OS is Installed.\n");
+   }
+ 
+-  // Wait 10s
+-  gBS->Stall (10000000);
+-
+-  // Shutdown
+-  gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
++  // [ACE7P DEBUG] Park here for on-screen observation instead of booting XNU
++  Print (L"\n");
++  Print (L"=== HakiOS UEFI - OnePlus Ace 7 Pro (PMS110/SM8850) ===\n");
++  Print (L"SEC OK / DXE Core OK / DXE Drivers OK / BDS OK\n");
++  Print (L"Display: SimpleFbDxe GOP 1272x2772 32bpp\n");
++  Print (L"Disabled: ClockDxe, UFSDxe, SdccDxe, OplusProject\n");
++  Print (L"\n");
++  Print (L"No boot target. System parked for debugging.\n");
++  Print (L"Long-press Power 10-15s to reboot.\n");
++
++  // Disable watchdog so parking is not interrupted by a reset
++  gBS->SetWatchdogTimer (0, 0, 0, NULL);
++
++  // [ACE7P DEBUG] Keep refreshing the panel so DSI idle detection does not blank it
++  {
++    EFI_GRAPHICS_OUTPUT_PROTOCOL    *Gop = NULL;
++    EFI_GRAPHICS_OUTPUT_BLT_PIXEL   Bar;
++    EFI_GRAPHICS_OUTPUT_BLT_PIXEL   Dot;
++    UINT32                          Width;
++    UINT32                          Height;
++    UINT32                          Step;
++    UINT32                          BarH;
++    UINT32                          DotW;
++
++    Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop);
++    if (EFI_ERROR (Status) || Gop == NULL || Gop->Mode == NULL) {
++      for (;;) {
++        gBS->Stall (1000000);
++      }
++    }
+ 
+-  // Do Cpu Dead Loop
+-  CpuDeadLoop ();
++    Width  = Gop->Mode->Info->HorizontalResolution;
++    Height = Gop->Mode->Info->VerticalResolution;
++    BarH   = Height / 10;
++    DotW   = Width / 8;
++
++    Bar.Blue  = 0x20;
++    Bar.Green = 0x00;
++    Bar.Red   = 0x00;
++    Bar.Reserved = 0;
++
++    Dot.Blue  = 0xFF;
++    Dot.Green = 0xFF;
++    Dot.Red   = 0x00;
++    Dot.Reserved = 0;
++
++    Step = 0;
++    for (;;) {
++      // Repaint the bottom band (keeps the DSI panel awake)
++      Gop->Blt (
++             Gop,
++             &Bar,
++             EfiBltVideoFill,
++             0,
++             0,
++             0,
++             Height - BarH,
++             Width,
++             BarH,
++             0
++             );
++
++      // Marching heartbeat dot
++      Gop->Blt (
++             Gop,
++             &Dot,
++             EfiBltVideoFill,
++             0,
++             0,
++             (Step * DotW) % Width,
++             Height - BarH,
++             DotW / 2,
++             BarH,
++             0
++             );
++
++      Step = (Step + 1) % 8;
++      gBS->Stall (400000);
++    }
++  }
+ }
+ 
+ VOID
+diff --git a/Silicon/Silicium/SiliciumPkg/SiliciumPkg.dsc.inc b/Silicon/Silicium/SiliciumPkg/SiliciumPkg.dsc.inc
+index a936a7bd..55c9a051 100644
+--- a/Silicon/Silicium/SiliciumPkg/SiliciumPkg.dsc.inc
++++ b/Silicon/Silicium/SiliciumPkg/SiliciumPkg.dsc.inc
+@@ -463,6 +463,15 @@
+ !if $(USE_CUSTOM_DISPLAY_DRIVER) == 0
+   SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
+ !endif
++  SiliciumPkg/Drivers/MarkerDxe/MarkerDxe.inf
++  SiliciumPkg/Drivers/MarkerDxe/Marker2Dxe.inf
++  SiliciumPkg/Drivers/MarkerDxe/Marker3Dxe.inf
++  SiliciumPkg/Drivers/MarkerDxe/Marker4Dxe.inf
++  SiliciumPkg/Drivers/MarkerDxe/Marker5Dxe.inf
++  SiliciumPkg/Drivers/MarkerDxe/Marker6Dxe.inf
++  SiliciumPkg/Drivers/FaultHookDxe/FaultHookDxe.inf
++  SiliciumPkg/Drivers/MarkerDxe/Marker7Dxe.inf
++  SiliciumPkg/Application/PayloadLoader/PayloadLoader.inf
+ 
+   #
+   # BDS
+diff --git a/build_uefi.py b/build_uefi.py
+index e20a2ecb..8c4864d3 100755
+--- a/build_uefi.py
++++ b/build_uefi.py
+@@ -188,12 +188,16 @@ def compile_boot_shim (boot_shim_config: dict, fd_config: dict) -> bool:
+     # Get Kernel Header Flag
+     requires_kernel_header = boot_shim_config.get ("requires_kernel_header", False)
+ 
++    # Get Payload Base
++    payload_base = boot_shim_config.get ("payload_base", 0xF0000000)
++
+     # Set Compile Command
+     cmd = [
+         "make",
+         f"REQUIRES_KERNEL_HEADER={int (requires_kernel_header)}",
+         f"FD_BASE={fd_base}",
+-        f"FD_SIZE={fd_size}"
++        f"FD_SIZE={fd_size}",
++        f"PAYLOAD_BASE={hex (payload_base)}"
+     ]
+ 
+     # Compile Boot Shim
+@@ -256,6 +260,16 @@ def create_android_boot_img (ctx: BuildContext, image_kernel_config: dict, image
+             # Read File Content
+             combined_data = boot_shim_payload.read_bytes () + uefi_fd.read_bytes ()
+ 
++            # Append Optional XNUP Payload (must directly follow the UEFI FD)
++            payload_file = image_kernel_config.get ("payload_file")
++            if payload_file:
++                payload_path = Path (payload_file)
++                if payload_path.is_file ():
++                    combined_data += payload_path.read_bytes ()
++                    logger.info (f"Appended Payload: \"{payload_path}\" ({payload_path.stat ().st_size} Bytes)")
++                else:
++                    logger.warning (f"Payload File is Missing: \"{payload_path}\"!")
++
+             # Write Combined File Content
+             boot_shim_fd.write_bytes (combined_data)
+         except Exception as e:

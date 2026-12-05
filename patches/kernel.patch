@@ -1,0 +1,189 @@
+diff --git a/bsd/conf/files b/bsd/conf/files
+index 4427401..684ccbb 100644
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -109,6 +109,53 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
+ bsd/dev/unix_startup.c			standard
+ 
+ bsd/dev/monotonic.c optional monotonic
++# HakiOS drivers: made by tools/hakios-config.py kernel from drivers/*/conf. Edit those, not these lines.
++bsd/dev/hakios.audio.c                   standard
++bsd/dev/hakios.version.c                 standard
++bsd/dev/hakios.platform.c                standard
++bsd/dev/hakios.status.c                  standard
++bsd/dev/hakios.synaptics.c                 standard
++bsd/dev/hakios.stubs.c                   standard
++bsd/dev/hakios.input.c                   standard
++bsd/dev/hakios.net.c                     standard
++bsd/dev/hakios.image.c                   standard
++bsd/dev/hakios.sparse.c                  standard
++bsd/dev/hakios.apfs_check.c              optional apfs
++bsd/dev/hakios.adsp.c                    optional hakios_adsp
++bsd/dev/hakios.speaker.c                 optional hakios_speaker
++bsd/dev/hakios.sound.c                   optional hakios_sound
++bsd/dev/hakios.guard.c                   optional hakios_sound
++bsd/dev/hakios.mic.c                     optional hakios_mic
++bsd/dev/hakios.virtio_sound.c            optional hakios_virtio_sound
++bsd/dev/hakios.bt.c                      optional hakios_bt
++bsd/dev/hakios.camera.c                  optional hakios_camera
++bsd/dev/hakios.torch.c                   optional hakios_torch
++bsd/dev/hakios.socinfo.c                 optional hakios_socinfo
++bsd/dev/hakios.adreno.c                  optional hakios_adreno
++bsd/dev/hakios.haptic.c                  optional hakios_haptic
++bsd/dev/hakios.virtio_input.c            optional hakios_virtio_input
++bsd/dev/hakios.goodix.c                  optional hakios_goodix
++bsd/dev/hakios.buttons.c                 optional hakios_buttons
++bsd/dev/hakios.qmi.c                     optional hakios_qmi
++bsd/dev/hakios.mpss.c                    optional hakios_modem
++bsd/dev/hakios.cell.c                    optional hakios_modem
++bsd/dev/hakios.nas.c                     optional hakios_modem
++bsd/dev/hakios.ipa.c                     optional hakios_modem
++bsd/dev/hakios.virtio_net.c              optional hakios_virtio_net
++bsd/dev/hakios.battery.c                 optional hakios_battery
++bsd/dev/hakios.cpufreq.c                 optional hakios_cpufreq
++bsd/dev/hakios.thermal.c                 optional hakios_thermal
++bsd/dev/hakios.pmic.c                    optional hakios_pmic
++bsd/dev/hakios.battguard.c               optional hakios_battguard
++bsd/dev/hakios.ufs.c                     optional hakios_ufs
++bsd/dev/hakios.ufshc.c                   optional hakios_ufs
++bsd/dev/hakios.virtio_blk.c              optional hakios_virtio_blk
++bsd/dev/hakios.wifi.c                    optional hakios_wifi
++bsd/dev/hakios.wlfw.c                    optional hakios_wifi
++bsd/dev/hakios.lx.c                      optional hakios_wifi
++bsd/dev/hakios.sta.c                     optional hakios_wifi
++bsd/dev/hakios.apple80211.c              optional hakios_wifi
++# end of the HakiOS drivers
+ bsd/dev/dev_perfmon.c optional config_perfmon
+ 
+ bsd/libkern/crc32.c			standard
+@@ -155,6 +202,52 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
+ bsd/miscfs/mockfs/mockfs_fsnode.c	optional mockfs
+ bsd/miscfs/mockfs/mockfs_vfsops.c	optional mockfs
+ bsd/miscfs/mockfs/mockfs_vnops.c	optional mockfs
++bsd/miscfs/apfs/apfs_deflate.c		optional apfs
++bsd/miscfs/apfs/apfs_zbitmap.c		optional apfs
++bsd/miscfs/apfs/apfs_lib.c		optional apfs
++bsd/miscfs/apfs/apfs_write.c		optional apfs
++bsd/miscfs/apfs/apfs_store.c		optional apfs
++bsd/miscfs/apfs/apfs_vfsops.c		optional apfs
++bsd/miscfs/apfs/apfs_vnops.c		optional apfs
++bsd/miscfs/ramfs/ramfs.c			optional ramfs
++bsd/hfs/BTree.c		optional hfs
++bsd/hfs/BTreeAllocate.c		optional hfs
++bsd/hfs/BTreeMiscOps.c		optional hfs
++bsd/hfs/BTreeNodeOps.c		optional hfs
++bsd/hfs/BTreeNodeReserve.c		optional hfs
++bsd/hfs/BTreeScanner.c		optional hfs
++bsd/hfs/BTreeTreeOps.c		optional hfs
++bsd/hfs/BTreeWrapper.c		optional hfs
++bsd/hfs/CatalogUtilities.c		optional hfs
++bsd/hfs/FileExtentMapping.c		optional hfs
++bsd/hfs/FileIDsServices.c		optional hfs
++bsd/hfs/MacOSStubs.c		optional hfs
++bsd/hfs/UnicodeWrappers.c		optional hfs
++bsd/hfs/VolumeAllocation.c		optional hfs
++bsd/hfs/hfs_attrlist.c		optional hfs
++bsd/hfs/hfs_btreeio.c		optional hfs
++bsd/hfs/hfs_builtin.c		optional hfs
++bsd/hfs/hfs_catalog.c		optional hfs
++bsd/hfs/hfs_chash.c		optional hfs
++bsd/hfs/hfs_cnode.c		optional hfs
++bsd/hfs/hfs_cprotect.c		optional hfs
++bsd/hfs/hfs_endian.c		optional hfs
++bsd/hfs/hfs_extents.c		optional hfs
++bsd/hfs/hfs_fsinfo.c		optional hfs
++bsd/hfs/hfs_hotfiles.c		optional hfs
++bsd/hfs/hfs_journal.c		optional hfs
++bsd/hfs/hfs_link.c		optional hfs
++bsd/hfs/hfs_lookup.c		optional hfs
++bsd/hfs/hfs_notification.c		optional hfs
++bsd/hfs/hfs_quota.c		optional hfs
++bsd/hfs/hfs_readwrite.c		optional hfs
++bsd/hfs/hfs_resize.c		optional hfs
++bsd/hfs/hfs_search.c		optional hfs
++bsd/hfs/hfs_vfsops.c		optional hfs
++bsd/hfs/hfs_vfsutils.c		optional hfs
++bsd/hfs/hfs_vnops.c		optional hfs
++bsd/hfs/hfs_xattr.c		optional hfs
++bsd/hfs/rangelist.c		optional hfs
+ 
+ bsd/miscfs/routefs/routefs_ops.c	optional routefs
+ 
+@@ -361,6 +454,7 @@ bsd/security/audit/audit_syscalls.c		standard
+ bsd/security/audit/audit_worker.c		optional config_audit
+ 
+ bsd/pthread/pthread_shims.c		standard
++bsd/pthread/pthread_kext_static.c    standard
+ bsd/pthread/pthread_priority.c		standard
+ bsd/pthread/pthread_workqueue.c		standard
+ 
+@@ -383,6 +477,7 @@ bsd/kern/kern_debug.c			standard
+ bsd/kern/kern_symfile.c			standard
+ bsd/kern/kern_descrip.c			standard
+ bsd/kern/kern_guarded.c			standard
++bsd/kern/kern_minimac.c			optional config_macf
+ bsd/kern/kern_event.c			standard
+ bsd/kern/kern_control.c			optional networking
+ bsd/kern/kern_exec.c			standard
+diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
+index 384118e..39bb90d 100644
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1230,6 +1230,10 @@ gc_update_color(int color, boolean_t fore)
+ void
+ vcputc_options(char c, __unused bool poll)
+ {
++	hakios_log_char(c);             /* the HakiOS log page shows the console's characters */
++	if (hakios_status_mode) {
++		return;                 /* the HakiOS pages own the screen */
++	}
+ 	if (gc_initialized && gc_enabled) {
+ 		VCPUTC_LOCK_LOCK();
+ 		if (gc_enabled) {
+@@ -2796,6 +2800,9 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+ 	boolean_t graphics_now;
+ 	uint32_t delay;
+ 
++	kprintf("initialize_screen: enter op=%d base=%08llX\n", (int)op,                     /* (BRINGUP) */
++	    boot_vinfo ? (unsigned long long)boot_vinfo->v_baseAddr : 0ULL);                /* (BRINGUP) */
++
+ 	if (boot_vinfo) {
+ 		struct vc_info new_vinfo = vinfo;
+ 		boolean_t makeMapping = FALSE;
+@@ -2855,8 +2862,12 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+ 			gc_acquired = TRUE;
+ 		} else {
+ 			if (makeMapping) {
+-#if HAS_UCNORMAL_MEM
++#if HAS_UCNORMAL_MEM || defined(BCM2837)
+ 				/*
++				 * (Generic ARM boards too: scrolling reads the framebuffer
++				 * back, and as device memory that is one bus access per
++				 * word - seconds per line on a phone-sized screen.)
++				 *
+ 				 * Framebuffers would normally use VM_WIMG_RT, which
+ 				 * io_map doesn't support.  However this buffer is set up
+ 				 * by the bootloader and doesn't require D$ cleaning, so
+@@ -2873,6 +2884,8 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+ 					newMapSize = (unsigned int) round_page(new_vinfo.v_height * new_vinfo.v_rowbytes);                      /* Remember size */
+ 				}
+ 				newVideoVirt = ml_io_map_unmappable((vm_map_offset_t)new_vinfo.v_physaddr, newMapSize, flags);   /* Allocate address space for framebuffer */
++				kprintf("initialize_screen: virt=%08llX phys=%08llX size=%08X\n",                  /* (BRINGUP) */
++				    (unsigned long long)newVideoVirt, (unsigned long long)new_vinfo.v_physaddr, newMapSize);   /* (BRINGUP) */
+ 			}
+ 			new_vinfo.v_baseaddr = newVideoVirt + boot_vinfo->v_offset;                     /* Set the new framebuffer address */
+ 		}
+diff --git a/osfmk/console/video_console.h b/osfmk/console/video_console.h
+index 1bae1d6..48ad4ca 100644
+--- a/osfmk/console/video_console.h
++++ b/osfmk/console/video_console.h
+@@ -74,6 +74,9 @@ typedef struct vc_progress_user_options vc_progress_user_options;
+ #if XNU_KERNEL_PRIVATE
+ 
+ void vcputc(char);
++
++extern int hakios_status_mode;   /* the HakiOS boot status page owns the screen */
++extern void hakios_log_char(char c); /* the HakiOS pages keep the log the screen no longer shows */
+ void vcputc_options(char, bool);
+ 
+ void video_scroll_up(   void    *start,

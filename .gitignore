@@ -1,0 +1,7 @@
+*.o
+*.efi
+*.img
+*.bin
+*.fd
+Build/
+__pycache__/

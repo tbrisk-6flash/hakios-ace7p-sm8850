@@ -1,0 +1,1187 @@
+diff --git a/xnuloader/efi.h b/xnuloader/efi.h
+index 2d35c83..399426d 100644
+--- a/xnuloader/efi.h
++++ b/xnuloader/efi.h
+@@ -52,7 +52,9 @@ typedef struct {
+ 	efi_status (EFIAPI *signal_event)(void *event);
+ 	efi_status (EFIAPI *close_event)(void *event);
+ 	void *check_event;
+-	void *install_protocol_interface, *reinstall_protocol_interface, *uninstall_protocol_interface;
++	efi_status (EFIAPI *install_protocol_interface)(efi_handle *handle, const efi_guid *guid, int type,
++	    void *interface);
++	void *reinstall_protocol_interface, *uninstall_protocol_interface;
+ 	efi_status (EFIAPI *handle_protocol)(efi_handle h, const efi_guid *guid, void **iface);
+ 	void *reserved, *register_protocol_notify, *locate_handle, *locate_device_path, *install_configuration_table;
+ 	void *load_image, *start_image, *exit, *unload_image;
+@@ -83,7 +85,11 @@ typedef struct {
+ 	efi_status (EFIAPI *get_time)(struct efi_time *time, void *capabilities);
+ 	void *set_time, *get_wakeup_time, *set_wakeup_time;
+ 	void *set_virtual_address_map, *convert_pointer;
+-	void *get_variable, *get_next_variable_name, *set_variable;
++	efi_status (EFIAPI *get_variable)(const char16 *name, const efi_guid *vendor, uint32_t *attrs,
++	    uint64_t *size, void *data);
++	efi_status (EFIAPI *get_next_variable_name)(uint64_t *size, char16 *name, efi_guid *vendor);
++	efi_status (EFIAPI *set_variable)(const char16 *name, const efi_guid *vendor, uint32_t attrs,
++	    uint64_t size, void *data);
+ 	void *get_next_high_mono_count;
+ 	void (EFIAPI *reset_system)(int type, efi_status status, uint64_t size, void *data);
+ } efi_runtime_services;
+@@ -236,6 +242,9 @@ typedef struct efi_cpu_arch {
+ 	void *flush_data_cache, *enable_interrupt, *disable_interrupt, *get_interrupt_state, *init;
+ 	efi_status (EFIAPI *register_interrupt_handler)(struct efi_cpu_arch *self, int64_t type,
+ 	    void (EFIAPI *handler)(int64_t type, uint64_t *context));
++	void *get_timer_value;
++	efi_status (EFIAPI *set_memory_attributes)(struct efi_cpu_arch *self, uint64_t base, uint64_t length,
++	    uint64_t attributes);
+ } efi_cpu_arch;
+ 
+ /* Index of fields in EFI_SYSTEM_CONTEXT_AARCH64 viewed as an array of u64 */
+diff --git a/xnuloader/loader.c b/xnuloader/loader.c
+index 422f9d3..39ba7f0 100644
+--- a/xnuloader/loader.c
++++ b/xnuloader/loader.c
+@@ -588,6 +588,21 @@ static const struct platform platform_redwood = {
+ 	.small_cores = 0x0f,
+ };
+ 
++static const struct platform platform_ace7p = {
++	/*
++	 * OnePlus Ace 7 Pro (PMS110, SM8850). io_base must be non-zero: XNU treats a zero SoC
++	 * base as "no SoC" and skips clock setup. The window covers the Qualcomm peripherals;
++	 * the GIC sits where redwood has it, the firmware's power interface is called with
++	 * SMC, and the phone numbers its cores in MPIDR's second affinity field.
++	 */
++	.name = "ace7p", .io_base = 0x00100000, .io_size = 0x1FE00000,
++	/* From the phone's own device tree (interrupt-controller@17000000): GICD at 0x17000000,
++	 * GICR at 0x17080000, redistributor-stride 0x40000. The old 0x17A00000/0x17A60000 pair
++	 * mapped a hole, and the first GICR read aborted. */
++	.gic_dist = 0x17000000, .gic_redist = 0x17080000, .uart = 0, .psci_hvc = 0, .log_other_cpu = 1,
++	.cores = 8, .core_shift = 8,
++};
++
+ /* ------------------------------------------------------------------------ */
+ 
+ static void
+@@ -959,6 +974,20 @@ static efi_charger_ex *CHARGER_EX;
+ static efi_qcom_charger *QCOM_CHARGER;
+ static int charger_enabled;
+ 
++/*
++ * The display keepalive of this core (boot-args loaderkeep=MASK [loaderkeepat=SECONDS] in the
++ * payload's command line): while a kernel runs on another core this one writes the display's
++ * power-domain switches and, if asked, the interface's auto-refresh and engine registers, once a
++ * second, and logs what it reads back.  Off unless asked for: a register write whose clock is off
++ * never returns and would take this core (and the USB commands with it) down.
++ */
++#define KEEP_GDSCR_CORE 0x09bab000ul
++#define KEEP_GDSCR_INT2 0x09bad000ul
++#define KEEP_INTF_AVR   0x0998f2b4ul
++#define KEEP_INTF_EN    0x0998f000ul
++static int loader_keep;
++static int loader_keep_at = 5;
++
+ /* The screen recording the last kernel left in memory, if it made one ("oem recording" stages it). */
+ static const char *recording_data;
+ static uint64_t recording_len;
+@@ -970,8 +999,8 @@ static uint64_t sound_len;
+ #define OTHER_CPU_NOT_STARTED   1000    /* run_on_other_cpu(): the firmware said yes but the core never arrived */
+ #define OTHER_CPU_HUNG          1001    /* ... the kernel stopped giving signs of life */
+ #define START_SECONDS           5
+-#define SILENCE_SECONDS         50
+-#define NOTE_SECONDS            24      /* how long the kernel's progress is written down as it happens */
++#define SILENCE_SECONDS         600     /* the kernel has no heartbeat yet: do not take its core back */
++#define NOTE_SECONDS            24      /* after this the kernel owns the interrupt controller: no UEFI handlers */
+ 
+ static void wdt_pet(void);
+ static int wdt_armed;
+@@ -1071,6 +1100,27 @@ compose_live_log(const struct kernel_live *live, uint64_t slide)
+ }
+ 
+ static void print(const char *fmt, ...);
++
++/*
++ * "probetlmm=1": read the touch screen's pins from this stage (before the kernel). The touch driver's probe
++ * in the kernel crashed the phone, so this tells us whether the pin controller is reachable from the
++ * loader's (UEFI) context at all. gpio n: configuration at 0x1000*n, input/output at 0x1000*n+4.
++ */
++static void
++probe_tlmm(void)
++{
++	volatile uint32_t *tlmm = (volatile uint32_t *)(uintptr_t)0x0f000000UL;
++	unsigned g;
++
++	print("TLMM probe: base %p\n", (void *)tlmm);
++	for (g = 48; g <= 51; g++) {
++		print("TLMM: spi gpio%u cfg %08x io %08x\n", g,
++		    tlmm[0x400UL * g], tlmm[0x400UL * g + 1]);
++	}
++	print("TLMM: irq gpio158 cfg %08x io %08x\n", tlmm[0x400UL * 158], tlmm[0x400UL * 158 + 1]);
++	print("TLMM: rst gpio159 cfg %08x io %08x\n", tlmm[0x400UL * 159], tlmm[0x400UL * 159 + 1]);
++	print("TLMM probe: done\n");
++}
+ static void flush_log(void);
+ static void put_char(char c);
+ 
+@@ -2352,6 +2402,9 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
+ 		 * what the kernel is seen to do goes there as it happens. That needs UEFI's services,
+ 		 * so until NOTE_SECONDS are over this core keeps its interrupts.
+ 		 */
++		/* (k72's "loader N s: alive" line on the panel is left out here: it writes the kernel's
++		 * console frame memory, and the diagnostic timeline's checksum of that memory must be the
++		 * kernel's own. The loader's log still takes every line, and "oem log" fetches it.) */
+ 		if (!watching_only && seconds_since(started) >= noted + 2) {
+ 			noted = seconds_since(started);
+ 			if (PLAT->log_other_cpu) {
+@@ -2397,6 +2450,28 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
+ 			wdt_pet();
+ 			last_pet = READ_SYSREG(CNTVCT_EL0);
+ 		}
++		/* the display keepalive of this core: see loader_keep above */
++		if (loader_keep != 0 && seconds_since(started) >= (uint64_t)loader_keep_at) {
++			static uint64_t last_keep;
++
++			if (seconds_since(last_keep) >= 1) {
++				uint32_t was = *(volatile uint32_t *)(uintptr_t)KEEP_GDSCR_CORE;
++				uint32_t was2 = *(volatile uint32_t *)(uintptr_t)KEEP_GDSCR_INT2;
++
++				last_keep = READ_SYSREG(CNTVCT_EL0);
++				*(volatile uint32_t *)(uintptr_t)KEEP_GDSCR_CORE = was & ~3u;
++				*(volatile uint32_t *)(uintptr_t)KEEP_GDSCR_INT2 = was2 & ~3u;
++				if (loader_keep & 2) {
++					*(volatile uint32_t *)(uintptr_t)KEEP_INTF_AVR = 0x8000ffffu;
++					*(volatile uint32_t *)(uintptr_t)KEEP_INTF_EN = 1;
++				}
++				print("loader keep %d s: gdscr %x -> %x, gd2 %x -> %x%s\n",
++				    (uint64_t)seconds_since(started), (uint64_t)was,
++				    (uint64_t)*(volatile uint32_t *)(uintptr_t)KEEP_GDSCR_CORE, (uint64_t)was2,
++				    (uint64_t)*(volatile uint32_t *)(uintptr_t)KEEP_GDSCR_INT2,
++				    (loader_keep & 2) ? ", intf written" : "");
++			}
++		}
+ 		/* Qualcomm's UEFI charger stack owns the PMIC/GLINK side; keep XNU's cache live. */
+ 		if (charger_enabled && seconds_since(last_battery) >= 5 && hc_list_is_uefis()) {
+ 			/* (not while the kernel's own transfer list is in: Qualcomm's DXEs are not to touch the storage) */
+@@ -2503,8 +2578,8 @@ wdt_arm(void)
+ {
+ 	uint64_t ctl = 0, since = 0;
+ 
+-	if (PLAT != &platform_redwood) {
+-		return; /* SMC is not routed anywhere useful on QEMU virt */
++	if (PLAT == &platform_qemu_virt) {
++		return; /* SMC is not routed anywhere useful on QEMU virt; the phones need the watchdog fed */
+ 	}
+ 	uint64_t st = smc_call(VIRT_WDT_STATUS, 0, 0, &ctl, &since);
+ 	uint64_t r_time = smc_call(VIRT_WDT_SET_TIME, WDT_BITE_MS, WDT_BITE_MS, NULL, NULL);
+@@ -2520,6 +2595,9 @@ wdt_arm(void)
+ 
+ extern char __ImageBase;
+ 
++static int fault_park;          /* faultpark=1: stay on the fault instead of resetting (diagnostic images) */
++static void wdt_pet(void);
++
+ static void EFIAPI
+ exception_handler(int64_t type, uint64_t *ctx)
+ {
+@@ -2528,6 +2606,14 @@ exception_handler(int64_t type, uint64_t *ctx)
+ 	print("loader image base %x (elr offset %x)\n", (uint64_t)(uintptr_t)&__ImageBase,
+ 	    ctx[EXC_CTX_ELR] - (uint64_t)(uintptr_t)&__ImageBase);
+ 	flush_log();
++	if (fault_park) {
++		print("\n== FAULT PARKED: the fault above stopped the loader. Long-press Power 10-15s. ==\n");
++		flush_log();
++		for (;;) {
++			wdt_pet();
++			BS->stall(1000000);
++		}
++	}
+ 	ST->rt->reset_system(0 /* EfiResetCold */, 0, 0, NULL);
+ 	for (;;) {
+ 	}
+@@ -3012,6 +3098,10 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+ 	hc_requested = 0;
+ 	block_probe_requested = 0;
+ 	block_enabled = 0;
++	loader_keep = 0;
++	loader_keep_at = 5;
++	int tlmm_probe_requested = 0;
++
+ 	for (const char *c = pi.cmdline; *c; c++) {
+ 		if (starts_with(c, "bootcpu=") && (c == pi.cmdline || c[-1] == ' ') && c[8] >= '0' && c[8] <= '7') {
+ 			kernel_mpidr = (uint64_t)(c[8] - '0') << PLAT->core_shift;
+@@ -3031,6 +3121,17 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+ 		    (c[11] == 0 || c[11] == ' ');
+ 		hc_requested |= starts_with(c, "ufs_native=") && (c == pi.cmdline || c[-1] == ' ') && c[11] >= '1' &&
+ 		    c[11] <= '9';
++		tlmm_probe_requested |= starts_with(c, "probetlmm=1") && (c == pi.cmdline || c[-1] == ' ');
++		if (starts_with(c, "loaderkeep=") && (c == pi.cmdline || c[-1] == ' ')) {
++			loader_keep = (int)parse_number(c + 11, 10);
++		}
++		if (starts_with(c, "loaderkeepat=") && (c == pi.cmdline || c[-1] == ' ')) {
++			loader_keep_at = (int)parse_number(c + 13, 10);
++		}
++	}
++	if (tlmm_probe_requested) {
++		probe_tlmm();
++		ST->bs->stall(15000000);        /* keep the lines on the screen for a photo */
+ 	}
+ 	if (battery_requested) {
+ 		charger_start();
+@@ -3098,7 +3199,13 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+ 		for (const char *c = pi.cmdline; *c; c++) {
+ 			verbose |= starts_with(c, "-v") && (c[2] == ' ' || c[2] == 0) && (c == pi.cmdline || c[-1] == ' ');
+ 		}
+-		ba->video.v_baseAddr = SCREEN.base;
++		/*
++		 * Bit 0 set: this address is physical. XNU only re-maps the framebuffer once the VM
++		 * is up when it can tell that (video_console.c: makeMapping = (kernel_map ==
++		 * VM_MAP_NULL) || (1 & v_baseAddr)); left clear it is taken as virtual, which works
++		 * until XNU replaces the identity map with its own and the console then faults.
++		 */
++		ba->video.v_baseAddr = SCREEN.base | 1;
+ 		ba->video.v_display = verbose ? 0 : 1;
+ 		ba->video.v_rowBytes = SCREEN.stride;
+ 		ba->video.v_width = SCREEN.width;
+@@ -3426,11 +3533,35 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+ 		dt_end(&w);
+ 	}
+ 	dt_begin(&w, "gic");
++	/*
++	 * XNU looks this node up by the property below (SecureDTFindEntry("interrupt-controller",
++	 * "master")), not by device_type: without it the controller is never found and every
++	 * interrupt setup fails.
++	 */
++	dt_prop_str(&w, "interrupt-controller", "master");
+ 	dt_prop_str(&w, "device_type", "interrupt-controller");
+ 	dt_prop_str(&w, "compatible", "arm,gic-v3");
+-	uint64_t gic_reg[4] = { plat->gic_dist - plat->io_base, 0x10000, plat->gic_redist - plat->io_base, 0x100000 };
++	uint64_t gic_reg[4] = { plat->gic_dist - plat->io_base, 0x10000, plat->gic_redist - plat->io_base, 0x200000 };
+ 	dt_prop(&w, "reg", gic_reg, sizeof(gic_reg));
+ 	dt_end(&w);
++	/*
++	 * ... and it refuses to set up interrupts unless a "timer" node is there too. On arm64
++	 * nothing reads that mapping (ml_init_timebase drives the generic timer), so the window
++	 * only has to exist and be mappable.
++	 */
++	dt_begin(&w, "timer");
++	dt_prop_str(&w, "device_type", "timer");
++	dt_prop_str(&w, "compatible", "arm,armv8-timer");
++	/*
++	 * Point this window at the GIC itself, not at gic_dist + 0x10000: that address
++	 * (0x17B10000 here) has nothing behind it, and the ml_io_map windows on this port
++	 * overlap the framebuffer's, so a read of it is a synchronous external abort
++	 * (esr=0x96000010, far inside the screen mapping). The GIC is real and harmless to
++	 * read, and on arm64 nothing reads this mapping anyway.
++	 */
++	uint64_t timer_reg[2] = { plat->gic_dist - plat->io_base, 0x1000 };
++	dt_prop(&w, "reg", timer_reg, sizeof(timer_reg));
++	dt_end(&w);
+ 	if (plat->uart != 0) {
+ 		dt_begin(&w, "uart0");
+ 		dt_prop_str(&w, "device_type", "uart");
+@@ -3463,7 +3594,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
+ 	screen_quiet_before_run = screen_quiet;
+ 	screen_quiet = 1;               /* the screen is the kernel's now; the log still takes every line */
+ 	/* From here on the kernel feeds the watchdog (boot-arg hv_wdt_pet, see loader_return.c in XNU). */
+-	wdt_set_ms(60000);
++	wdt_set_ms(30000);
+ 
+ 	/* --- hand off (UEFI is left resident, see loader_save_ctx) ------------ */
+ 	if (loader_save_ctx() == 0) {
+@@ -3650,46 +3781,690 @@ usb_dummy_notify(void *event, void *ctx)
+ {
+ }
+ 
++/*
++ * USB bring-up experiments (usbevents=/usbsecport=/usbreset= below): the vendor's UsbConfigDxe
++ * listens on a handful of EFI event groups; signalling the right one is what asks it to configure the
++ * USB core for device mode. The group GUIDs are the ones its driver entry registers (they were read
++ * back from UsbConfigDxe.efi's .data on this build).
++ */
++static const efi_guid usb_ev_toggle = { 0x18174cf5, 0x6fba, 0x4098, { 0xbb, 0x6e, 0x36, 0xf0, 0xd0, 0x6a, 0x04, 0x4c } };
++static const efi_guid usb_ev_init = QCOM_USB_INIT_EVENT_GUID;
++static const efi_guid usb_ev_2 = { 0xd799e5ea, 0x4a47, 0x4613, { 0xa8, 0xe6, 0xe0, 0x2c, 0x4b, 0x98, 0x50, 0xf4 } };
++static const efi_guid usb_ev_3 = { 0xcf25adf8, 0x29d4, 0x4331, { 0xa4, 0xe3, 0x96, 0xc5, 0x30, 0x71, 0xf7, 0xb4 } };
++static const efi_guid usb_ev_4 = { 0x15233b0b, 0xb850, 0x4e17, { 0x81, 0xfd, 0xc8, 0x38, 0x0a, 0xaa, 0x24, 0x82 } };
++static const efi_guid usb_ev_5 = { 0x801b4c95, 0x256a, 0x4fc3, { 0xaf, 0xfa, 0x2b, 0x41, 0x11, 0x87, 0x04, 0x01 } };
++
++static int usb_events_mode = 1;   /* 0 none, 1 init, 2 toggle+init, 3 all+init, 4 toggle, 5 toggle/init/all */
++static int usb_sec_port = -1;     /* -1: leave the variable alone */
++static uint64_t usb_reset_after;  /* seconds after which a test image cold-resets, 0: never */
++static int mmio_stage;          /* mmiomap=N: which of the mapping calls to make (0 = all) */
++/* ---- map MMIO regions into the page tables (the GCC registers are not mapped by default) ---- */
++static const efi_guid dxe_services_guid = { 0x05ad34ba, 0x6f02, 0x4214, { 0x95, 0x2e, 0x4d, 0xa0, 0x39, 0x8e, 0x2b, 0xb9 } };
++
++typedef struct {
++	uint32_t memory_type;
++	uint32_t pad;
++	uint64_t base;
++	uint64_t length;
++	uint64_t capabilities;
++	uint64_t attributes;
++} gcd_memory_space_descriptor;
++
++typedef struct {
++	efi_table_header hdr;
++	efi_status (EFIAPI *add_memory_space)(uint32_t type, uint64_t base, uint64_t length, uint64_t capabilities);
++	efi_status (EFIAPI *allocate_memory_space)(uint32_t type, uint64_t *base, uint64_t length, uint64_t alignment,
++	    uint64_t capabilities);
++	efi_status (EFIAPI *free_memory_space)(uint64_t base, uint64_t length);
++	efi_status (EFIAPI *remove_memory_space)(uint64_t base, uint64_t length);
++	efi_status (EFIAPI *get_memory_space_descriptor)(uint64_t base, gcd_memory_space_descriptor *descriptor);
++	efi_status (EFIAPI *set_memory_space_attributes)(uint64_t base, uint64_t length, uint64_t attributes);
++} dxe_services;
++
++enum { EfiGcdMemoryTypeNonExistent = 0, EfiGcdMemoryTypeMemoryMappedIo = 2, EfiGcdMemoryTypeSystemMemory = 4 };
++#define EFI_MEMORY_UC 0x1ULL
++
++/* ask the DXE core to create a mapping for one MMIO window (and print what it says) */
++/* the DXE services table: a configuration table, not a protocol */
++static dxe_services *
++dxe_services_get(void)
++{
++	for (uint64_t i = 0; i < ST->nr_tables; i++) {
++		const uint8_t *a = (const uint8_t *)&ST->tables[i].guid, *b = (const uint8_t *)&dxe_services_guid;
++		uint64_t same = 1;
++		for (uint64_t k = 0; k < sizeof(efi_guid); k++) {
++			if (a[k] != b[k]) {
++				same = 0;
++				break;
++			}
++		}
++		if (same) {
++			return (dxe_services *)ST->tables[i].table;
++		}
++	}
++	return NULL;
++}
++
++/* fallback: ask the CPU arch protocol for the page-table change */
++static void
++cpu_arch_set_attrs(uint64_t base, uint64_t length, uint64_t attributes)
++{
++	static const efi_guid cpu_guid = EFI_CPU_ARCH_GUID;
++	static efi_cpu_arch *cpu;
++	efi_status st;
++
++	if (cpu == NULL) {
++		if (EFI_ERROR(BS->locate_protocol(&cpu_guid, NULL, (void **)&cpu))) {
++			print("mmio: no cpu arch protocol\n");
++			cpu = (efi_cpu_arch *)-1;
++			return;
++		}
++	}
++	if (cpu == (efi_cpu_arch *)-1 || cpu->set_memory_attributes == NULL) {
++		print("mmio: cpu arch has no SetMemoryAttributes\n");
++		return;
++	}
++	st = cpu->set_memory_attributes(cpu, base, length, attributes);
++	print("mmio: cpu set attrs %x len %x -> %x\n", base, length, st);
++}
++
++static void
++mmio_map(uint64_t base, uint64_t length, const char *what)
++{
++	static dxe_services *ds;
++	static int ds_tried;
++	gcd_memory_space_descriptor desc;
++	efi_status st;
++
++	if (mmio_stage == 4) {
++		print("mmio: stage 4: cpu attrs only for %s\n", (uint64_t)(uintptr_t)what);
++		cpu_arch_set_attrs(base, length, EFI_MEMORY_UC);
++		return;
++	}
++	if (!ds_tried) {
++		ds_tried = 1;
++		ds = dxe_services_get();
++		if (ds == NULL) {
++			print("mmio: no DXE services table in the configuration table\n");
++		}
++	}
++	if (ds != NULL) {
++		memset(&desc, 0, sizeof(desc));
++		st = ds->get_memory_space_descriptor(base, &desc);
++		print("mmio: %s %x len %x: desc %x type %d attrs %x\n", (uint64_t)(uintptr_t)what, base, length, st,
++		    (uint64_t)desc.memory_type, desc.attributes);
++		if (mmio_stage == 1) {
++			return;
++		}
++		if (EFI_ERROR(st) || desc.memory_type == EfiGcdMemoryTypeNonExistent) {
++			st = ds->add_memory_space(EfiGcdMemoryTypeMemoryMappedIo, base, length, EFI_MEMORY_UC);
++			print("mmio: add -> %x\n", st);
++		}
++		if (mmio_stage == 2) {
++			return;
++		}
++		if (mmio_stage != 5) {
++			st = ds->set_memory_space_attributes(base, length, EFI_MEMORY_UC);
++			print("mmio: %s set UC -> %x\n", (uint64_t)(uintptr_t)what, st);
++		}
++		if (mmio_stage == 3) {
++			return;
++		}
++	}
++	cpu_arch_set_attrs(base, length, EFI_MEMORY_UC);
++}
++
++static int usb_clock_mode;      /* usbclock=N (see usb_clock_bring_up) */
++static int usb_clock_full;      /* also program the RCGs and deassert the USB/PHY resets */
++
++static volatile uint32_t *
++mmio32(uint64_t pa)
++{
++	return (volatile uint32_t *)(uintptr_t)pa;
++}
++
++#ifndef GCC_BASE
++#define GCC_BASE                0x100000ULL
++#endif
++
++#define GCC_USB30_PRIM_BCR      0x39000
++#define GCC_QUSB2PHY_PRIM_BCR   0x12000
++#define GCC_USB_MASTER_RCG      0x39034
++#define GCC_USB_UTMI_RCG        0x3904c
++#define GCC_USB_PHY_AUX_RCG     0x39078
++
++/* program a root clock generator through its CMD_RCGR: force-enable, write CFG, update, release */
++static void
++usb_rcg(uint32_t cmd_rcgr, uint32_t cfg)
++{
++	uint64_t cmd = GCC_BASE + cmd_rcgr, cfgr = cmd + 4;
++
++	*mmio32(cmd) = *mmio32(cmd) | 2u;          /* CMD_ROOT_EN */
++	for (int i = 0; i < 100 && (*mmio32(cmd) & (1u << 31)); i++) {
++		BS->stall(10);
++	}
++	*mmio32(cfgr) = cfg;
++	*mmio32(cmd) = *mmio32(cmd) | 1u;          /* CMD_UPDATE */
++	for (int i = 0; i < 100 && (*mmio32(cmd) & 1u); i++) {
++		BS->stall(10);
++	}
++	*mmio32(cmd) = *mmio32(cmd) & ~2u;         /* release the force-enable */
++}
++static void usb_platform_init_event(void);
++
++static void
++usb_signal_group(const efi_guid *group)
++{
++	void *event;
++
++	if (EFI_ERROR(BS->create_event_ex(0x200 /* EVT_NOTIFY_SIGNAL */, 8 /* TPL_CALLBACK */, usb_dummy_notify, NULL,
++	    group, &event))) {
++		return;
++	}
++	BS->signal_event(event);
++	BS->close_event(event);
++}
++
++static void
++usb_set_sec_port_var(int value)
++{
++	static const efi_guid var_guid = { 0x882f8c2b, 0x9646, 0x435f, { 0x8d, 0xe5, 0xf2, 0x08, 0xff, 0x80, 0xc1, 0xbd } };
++	static char16 name[] = { 'U', 's', 'b', 'D', 'e', 'v', 'i', 'c', 'e', 'S', 'e', 'c', 'P', 'o', 'r', 't', 0 };
++	uint8_t data = (uint8_t)value;
++	efi_status s = ST->rt->set_variable(name, &var_guid, 7 /* NV|BS|RT */, 1, &data);
++
++	print("usb: set UsbDeviceSecPort=%d -> %x\n", (uint64_t)value, s);
++}
++
++static void
++usb_do_events(void)
++{
++	switch (usb_events_mode) {
++	case 0:
++		print("usb: events: none\n");
++		break;
++	case 4:
++		usb_signal_group(&usb_ev_toggle);
++		print("usb: events: toggle\n");
++		break;
++	case 2:
++		usb_signal_group(&usb_ev_toggle);
++		BS->stall(200000);
++		usb_platform_init_event();
++		print("usb: events: toggle + init\n");
++		break;
++	case 3:
++		usb_signal_group(&usb_ev_5);
++		usb_signal_group(&usb_ev_4);
++		usb_signal_group(&usb_ev_3);
++		usb_signal_group(&usb_ev_2);
++		usb_signal_group(&usb_ev_toggle);
++		BS->stall(200000);
++		usb_platform_init_event();
++		print("usb: events: all + init\n");
++		break;
++	case 5:
++		usb_signal_group(&usb_ev_toggle);
++		BS->stall(200000);
++		usb_signal_group(&usb_ev_init);
++		usb_signal_group(&usb_ev_2);
++		usb_signal_group(&usb_ev_3);
++		usb_signal_group(&usb_ev_4);
++		usb_signal_group(&usb_ev_5);
++		print("usb: events: toggle, init, rest\n");
++		break;
++	default:
++		usb_platform_init_event();
++		print("usb: events: init\n");
++		break;
++	}
++}
++
++/* "usbevents=N usbsecport=N usbreset=N" from the payload's cmdline */
++static void
++usb_parse_options(const char *cmdline)
++{
++	for (const char *c = cmdline; *c; c++) {
++		if (starts_with(c, "usbevents=")) {
++			usb_events_mode = (int)parse_number(c + 10, 10);
++		} else if (starts_with(c, "usbsecport=")) {
++			usb_sec_port = (int)parse_number(c + 11, 10);
++		} else if (starts_with(c, "usbreset=")) {
++			usb_reset_after = parse_number(c + 9, 10);
++		} else if (starts_with(c, "mmiomap=")) {
++			mmio_stage = (int)parse_number(c + 8, 10);
++		} else if (starts_with(c, "usbclock=")) {
++			usb_clock_mode = (int)parse_number(c + 9, 10);
++		} else if (starts_with(c, "faultpark=")) {
++			fault_park = (int)parse_number(c + 10, 10);
++		}
++	}
++}
++
++/*
++ * USB clock bring-up and a stand-in EFI_CLOCK_PROTOCOL (see "usbclock=1" in usb_parse_options).
++ * The tree has no ClockDxe, so the vendor UsbConfigDxe never gets past asking the clock driver; here the
++ * loader enables the USB clocks itself and then answers those questions with success.
++ */
++#define GCC_BASE                0x100000ULL
++#define GCC_USB_GDSCR           0x39004
++#define GCC_USB_GDSCR_CFG       0x39008
++#define GCC_USB_MASTER_CBCR     0x39018
++#define GCC_USB_SLEEP_CBCR      0x39028
++#define GCC_USB_UTMI_CBCR       0x3902c
++#define GCC_USB_PHY_AUX_CBCR    0x39068
++#define GCC_USB_PHY_COM_AUX_CBCR 0x3906c
++#define GCC_USB_CFG_NOC_AXI_CBCR 0x39090
++#define GCC_USB_AGGRE_AXI_CBCR  0x39094
++
++
++/* arm the USB power domain and turn every USB branch clock on; print what the hardware says afterwards */
++static void
++usb_clock_enable(void)
++{
++	/* the GCC, DWC3 and eUSB2 PHY windows are not in the loader's page tables by default */
++	mmio_map(0x100000, 0x1f4200, "gcc");
++	mmio_map(0xa600000, 0x100000, "dwc3");
++	mmio_map(0x88e3000, 0x1000, "eusb2phy");
++	mmio_map(0x1fc6000, 0x1000, "tcsr");
++
++	uint64_t gdscr = GCC_BASE + GCC_USB_GDSCR, cfg = GCC_BASE + GCC_USB_GDSCR_CFG;
++	uint32_t v = *mmio32(gdscr);
++
++	print("usbclk: gdscr(%x) before %x\n", gdscr, (uint64_t)v);
++
++	v &= ~1u;              /* SW_COLLAPSE = 0: power on */
++	*mmio32(gdscr) = v;
++	BS->stall(1000);
++	uint32_t on = 0;
++	for (int i = 0; i < 200; i++) {
++		if (*mmio32(cfg) & (1u << 31)) {
++			on = 1;
++			break;
++		}
++		BS->stall(100);
++	}
++	print("usbclk: gdscr %x -> %x, power on %d\n", (uint64_t)v, (uint64_t)*mmio32(gdscr), (uint64_t)on);
++
++	static const uint32_t branch[] = {
++		GCC_USB_MASTER_CBCR, GCC_USB_SLEEP_CBCR, GCC_USB_UTMI_CBCR, GCC_USB_PHY_AUX_CBCR,
++		GCC_USB_PHY_COM_AUX_CBCR, GCC_USB_CFG_NOC_AXI_CBCR, GCC_USB_AGGRE_AXI_CBCR,
++	};
++	uint64_t summary = 0;
++	for (unsigned i = 0; i < sizeof(branch) / sizeof(branch[0]); i++) {
++		uint64_t a = GCC_BASE + branch[i];
++		uint32_t b = *mmio32(a);
++		print("usbclk: cbcr %x before %x\n", a, (uint64_t)b);
++		*mmio32(a) = b | 1u;       /* CBCR bit 0: clock enable */
++	}
++	BS->stall(2000);
++	for (unsigned i = 0; i < sizeof(branch) / sizeof(branch[0]); i++) {
++		uint32_t b = *mmio32(GCC_BASE + branch[i]);
++		summary = (summary << 8) | (b & 0xff);
++	}
++	print("usbclk: cbcr %x %x %x %x\n", (uint64_t)(summary >> 32), (uint64_t)(summary & 0xffffffff),
++	    (uint64_t)((summary >> 16) & 0xffff), (uint64_t)(summary & 0xffff));
++
++	if (!usb_clock_full) {
++		return;
++	}
++	/* the eUSB2 PHY and the USB30 block are held in reset by GCC BCR bits; release them */
++	*mmio32(GCC_BASE + GCC_USB30_PRIM_BCR) = *mmio32(GCC_BASE + GCC_USB30_PRIM_BCR) & ~1u;
++	*mmio32(GCC_BASE + GCC_QUSB2PHY_PRIM_BCR) = *mmio32(GCC_BASE + GCC_QUSB2PHY_PRIM_BCR) & ~1u;
++
++	/* 66.67 MHz core clock off GPLL0_OUT_EVEN (300 MHz / 4.5), 19.2 MHz utmi and phy aux off TXCO */
++	usb_rcg(GCC_USB_MASTER_RCG, (6u << 8) | 8u);
++	usb_rcg(GCC_USB_UTMI_RCG, (0u << 8) | 1u);
++	usb_rcg(GCC_USB_PHY_AUX_RCG, (0u << 8) | 1u);
++
++	/* enable the two AXI branch clocks again now that their parent RCG runs */
++	static const uint32_t axi[] = { GCC_USB_CFG_NOC_AXI_CBCR, GCC_USB_AGGRE_AXI_CBCR };
++	for (unsigned i = 0; i < sizeof(axi) / sizeof(axi[0]); i++) {
++		uint64_t a = GCC_BASE + axi[i];
++		*mmio32(a) = *mmio32(a) | 1u;
++	}
++	BS->stall(2000);
++
++	print("usbclk: bcr %x %x rcg %x %x %x\n", (uint64_t)*mmio32(GCC_BASE + GCC_USB30_PRIM_BCR),
++	    (uint64_t)*mmio32(GCC_BASE + GCC_QUSB2PHY_PRIM_BCR), (uint64_t)*mmio32(GCC_BASE + GCC_USB_MASTER_RCG + 4),
++	    (uint64_t)*mmio32(GCC_BASE + GCC_USB_UTMI_RCG + 4), (uint64_t)*mmio32(GCC_BASE + GCC_USB_PHY_AUX_RCG + 4));
++}
++
++/* ---- the stand-in clock protocol: 31 functions in the order of the vendor's EFIClock.h ---- */
++typedef struct {
++	uint64_t version;
++	void *get_clock_id, *enable_clock, *disable_clock, *is_clock_enabled, *is_clock_on;
++	void *set_clock_freq, *get_clock_freq, *calc_clock_freq, *select_external_source;
++	void *get_power_domain_id, *enable_power_domain, *disable_power_domain;
++	void *enter_lpm, *exit_lpm, *set_clock_divider, *reset_clock;
++	void *get_max_perf_level, *get_min_perf_level, *get_cpu_perf_freq, *set_cpu_perf_level;
++	void *get_cpu_perf_level, *get_cpu_freq_levels, *get_cpu_freq_plan, *set_cpu_freq;
++	void *get_cpu_freq, *post_init, *get_clock_divider_id, *reset_clock_branch, *invert_clock;
++	void *measure_clock_freq, *get_id;
++} hakios_clock_protocol;
++
++static hakios_clock_protocol hakios_clock;
++
++/* the vendor's clock IDs for the USB clocks (read back from ClockDxe's tables) */
++static const struct {
++	uint64_t id;
++	uint32_t cbcr;
++} usb_clock_ids[] = {
++	{ 0x24, GCC_USB_CFG_NOC_AXI_CBCR },
++	{ 0x4a, GCC_USB_AGGRE_AXI_CBCR },
++	{ 0xac, GCC_USB_MASTER_CBCR },
++	{ 0xad, GCC_USB_SLEEP_CBCR },
++	{ 0xae, GCC_USB_UTMI_CBCR },
++	{ 0xb0, GCC_USB_PHY_AUX_CBCR },
++	{ 0xb1, GCC_USB_PHY_COM_AUX_CBCR },
++	{ 0xb2, 0x39070 },
++};
++
++static efi_status EFIAPI
++clk_enable(void *self, uint64_t id)
++{
++	for (unsigned i = 0; i < sizeof(usb_clock_ids) / sizeof(usb_clock_ids[0]); i++) {
++		if (usb_clock_ids[i].id == id) {
++			uint64_t a = GCC_BASE + usb_clock_ids[i].cbcr;
++			*mmio32(a) = *mmio32(a) | 1u;
++			return 0;
++		}
++	}
++	return 0;       /* the power domain / anything else: the loader already turned the USB clocks on */
++}
++
++static efi_status EFIAPI
++clk_disable(void *self, uint64_t id)
++{
++	return 0;
++}
++
++static efi_status EFIAPI
++clk_is_enabled(void *self, uint64_t id, uint8_t *out)
++{
++	if (out) {
++		*out = 1;
++	}
++	return 0;
++}
++
++static efi_status EFIAPI
++clk_is_on(void *self, uint64_t id, uint8_t *out)
++{
++	if (out) {
++		*out = 1;
++	}
++	return 0;
++}
++
++static efi_status EFIAPI
++clk_set_freq(void *self, uint64_t id, uint32_t freq, uint32_t match, uint32_t *result)
++{
++	if (result) {
++		*result = freq;
++	}
++	return 0;
++}
++
++static efi_status EFIAPI
++clk_get_freq(void *self, uint64_t id, uint32_t *freq)
++{
++	if (freq) {
++		*freq = 19200000;
++	}
++	return 0;
++}
++
++static efi_status EFIAPI
++clk_get_id(void *self, const char *name, uint64_t *id)
++{
++	if (id) {
++		*id = 0;
++	}
++	for (const char *n = name; n != NULL && *n; n++) {
++		(void)n;
++	}
++	return 0;
++}
++
++static efi_status EFIAPI
++clk_power_get_id(void *self, const char *name, uint64_t *id)
++{
++	if (id) {
++		*id = 0;
++	}
++	return 0;
++}
++
++static efi_status EFIAPI
++clk_ok(void *self)
++{
++	return 0;
++}
++
++static efi_status EFIAPI
++clk_ok1(void *self, uint64_t a)
++{
++	return 0;
++}
++
++static efi_status EFIAPI
++clk_ok2(void *self, uint64_t a, uint64_t b)
++{
++	return 0;
++}
++
++/* EFI_CLOCK_RESET(ClockId, type): the two reset IDs this boot needs are the USB30 block and the PHY */
++static efi_status EFIAPI
++clk_reset_clock(void *self, uint64_t id, uint64_t type)
++{
++	if (id == 26) {                 /* GCC_USB30_PRIM_BCR */
++		*mmio32(GCC_BASE + GCC_USB30_PRIM_BCR) = *mmio32(GCC_BASE + GCC_USB30_PRIM_BCR) & ~1u;
++	} else if (id == 21) {          /* GCC_QUSB2PHY_PRIM_BCR */
++		*mmio32(GCC_BASE + GCC_QUSB2PHY_PRIM_BCR) = *mmio32(GCC_BASE + GCC_QUSB2PHY_PRIM_BCR) & ~1u;
++	}
++	return 0;
++}
++
++static void
++usb_install_clock_protocol(void)
++{
++	static const efi_guid clock_guid = { 0x241afae6, 0x885f, 0x4f6c, { 0xa7, 0xea, 0xc2, 0x8e, 0xab, 0x79, 0xc3, 0xe5 } };
++	efi_handle handle = NULL;
++
++	hakios_clock.version = 0x10009;      /* EFI_CLOCK_PROTOCOL_VERSION */
++	hakios_clock.get_clock_id = (void *)clk_get_id;
++	hakios_clock.get_id = (void *)clk_get_id;
++	hakios_clock.enable_clock = (void *)clk_enable;
++	hakios_clock.disable_clock = (void *)clk_disable;
++	hakios_clock.is_clock_enabled = (void *)clk_is_enabled;
++	hakios_clock.is_clock_on = (void *)clk_is_on;
++	hakios_clock.set_clock_freq = (void *)clk_set_freq;
++	hakios_clock.get_clock_freq = (void *)clk_get_freq;
++	hakios_clock.calc_clock_freq = (void *)clk_get_freq;
++	hakios_clock.select_external_source = (void *)clk_ok;
++	hakios_clock.get_power_domain_id = (void *)clk_power_get_id;
++	hakios_clock.enable_power_domain = (void *)clk_ok1;
++	hakios_clock.disable_power_domain = (void *)clk_ok1;
++	hakios_clock.enter_lpm = (void *)clk_ok;
++	hakios_clock.exit_lpm = (void *)clk_ok;
++	hakios_clock.set_clock_divider = (void *)clk_ok2;
++	hakios_clock.reset_clock = (void *)clk_reset_clock;
++	hakios_clock.get_max_perf_level = (void *)clk_ok2;
++	hakios_clock.get_min_perf_level = (void *)clk_ok2;
++	hakios_clock.get_cpu_perf_freq = (void *)clk_ok;
++	hakios_clock.set_cpu_perf_level = (void *)clk_ok;
++	hakios_clock.get_cpu_perf_level = (void *)clk_ok;
++	hakios_clock.get_cpu_freq_levels = (void *)clk_ok;
++	hakios_clock.get_cpu_freq_plan = (void *)clk_ok;
++	hakios_clock.set_cpu_freq = (void *)clk_ok;
++	hakios_clock.get_cpu_freq = (void *)clk_ok;
++	hakios_clock.post_init = (void *)clk_ok;
++	hakios_clock.get_clock_divider_id = (void *)clk_power_get_id;
++	hakios_clock.reset_clock_branch = (void *)clk_ok2;
++	hakios_clock.invert_clock = (void *)clk_ok2;
++	hakios_clock.measure_clock_freq = (void *)clk_get_freq;
++
++	efi_status st = BS->install_protocol_interface(&handle, &clock_guid, 0 /* EFI_NATIVE_INTERFACE */,
++	    &hakios_clock);
++	print("usbclk: clock protocol installed -> %x\n", st);
++}
++
++/* ---- hook them into usb_start: before the events, enable the clocks and install the protocol ---- */
++static void
++usb_clock_bring_up(void)
++{
++	int mode = usb_clock_mode;
++
++	if (mode == 0) {
++		return;
++	}
++	if (mode == 6 || mode == 7) {
++		/* mapping experiments: no clock/protocol work, only the MMIO windows (7 also reads GDSCR) */
++		mmio_map(0x100000, 0x1f4200, "gcc");
++		mmio_map(0xa600000, 0x100000, "dwc3");
++		mmio_map(0x88e3000, 0x1000, "eusb2phy");
++		mmio_map(0x1fc6000, 0x1000, "tcsr");
++		print("usbclk: mode %d: map only\n", (uint64_t)mode);
++		if (mode == 7) {
++			print("usbclk: mode 7: gdscr read %x\n", (uint64_t)*mmio32(0x100000 + 0x39004));
++		}
++		return;
++	}
++	usb_clock_full = (mode == 2 || mode == 5);
++	if (mode == 1 || mode == 2 || mode == 4 || mode == 5) {
++		print("usbclk: mode %d: hardware\n", (uint64_t)mode);
++		usb_clock_enable();
++	}
++	if (mode == 1 || mode == 2 || mode == 3) {
++		print("usbclk: mode %d: protocol\n", (uint64_t)mode);
++		usb_install_clock_protocol();
++	}
++}
++
++static usb_device_descriptor_set usb_set;
++
++static void
++usb_platform_init_event(void)
++{
++	static const efi_guid init_guid = QCOM_USB_INIT_EVENT_GUID;
++	void *event;
++
++	if (EFI_ERROR(BS->create_event_ex(0x200 /* EVT_NOTIFY_SIGNAL */, 8 /* TPL_CALLBACK */, usb_dummy_notify, NULL,
++	    &init_guid, &event))) {
++		print("usb: no init event\n");
++		return;
++	}
++	BS->signal_event(event);
++	BS->close_event(event);
++	print("usb: init event signalled\n");
++}
++
+ static int
+ usb_start(void)
+ {
+ 	static const efi_guid usb_guid = QCOM_USB_DEVICE_GUID;
+-	static const efi_guid init_guid = QCOM_USB_INIT_EVENT_GUID;
+ 	static const void *cfg = usb_cfg_desc, *ss_cfg = usb_ss_cfg_desc;
+ 	static const void *strings[5] = { usb_str0, usb_str_mfr, usb_str_prod, usb_str_serial, usb_str_iface };
+-	static usb_device_descriptor_set set;
+-	void *event;
+ 
+-	/* Ask the platform to bring the controller up in peripheral mode (as the stock fastboot does). */
+-	if (!EFI_ERROR(BS->create_event_ex(0x200 /* EVT_NOTIFY_SIGNAL */, 8 /* TPL_CALLBACK */, usb_dummy_notify, NULL,
+-	    &init_guid, &event))) {
+-		BS->signal_event(event);
+-		BS->close_event(event);
++	if (usb_sec_port >= 0) {
++		usb_set_sec_port_var(usb_sec_port);
+ 	}
++	usb_clock_bring_up();
++	usb_do_events();
++	BS->stall(500000);
++	print("usb: event settle 0.5 s\n");
+ 	if (EFI_ERROR(BS->locate_protocol(&usb_guid, NULL, (void **)&USB))) {
+ 		print("usb: device protocol not found\n");
+ 		return 0;
+ 	}
+-	set.device_descriptor = usb_dev_desc;
+-	set.descriptors = &cfg;
+-	set.ss_device_descriptor = usb_ss_dev_desc;
+-	set.ss_descriptors = &ss_cfg;
+-	set.device_qualifier = usb_qualifier;
+-	set.bos = usb_bos;
+-	set.string_count = 5;
+-	set.strings = strings;
+-	efi_status s = USB->start_ex(&set);
++	print("usb: protocol at %x\n", (uint64_t)(uintptr_t)USB);
++	usb_set.device_descriptor = usb_dev_desc;
++	usb_set.descriptors = &cfg;
++	usb_set.ss_device_descriptor = usb_ss_dev_desc;
++	usb_set.ss_descriptors = &ss_cfg;
++	usb_set.device_qualifier = usb_qualifier;
++	usb_set.bos = usb_bos;
++	usb_set.string_count = 5;
++	usb_set.strings = strings;
++	efi_status s = USB->start_ex(&usb_set);
++	print("usb: start_ex -> %x\n", s);
+ 	if (EFI_ERROR(s)) {
+-		print("usb: start failed %x\n", s);
+-		return 0;
+-	}
+-	if (EFI_ERROR(USB->allocate_transfer_buffer(USB_CHUNK, (void **)&usb_rx_buf)) ||
+-	    EFI_ERROR(USB->allocate_transfer_buffer(USB_CHUNK, (void **)&usb_tx_buf))) {
+-		print("usb: no transfer buffers\n");
+ 		return 0;
+ 	}
++	print("usb: allocating rx buffer (%d bytes)\n", (uint64_t)USB_CHUNK);
++	efi_status ar = USB->allocate_transfer_buffer(USB_CHUNK, (void **)&usb_rx_buf);
++	print("usb: rx buffer -> %x at %x\n", ar, (uint64_t)(uintptr_t)usb_rx_buf);
++	print("usb: allocating tx buffer\n");
++	efi_status at = USB->allocate_transfer_buffer(USB_CHUNK, (void **)&usb_tx_buf);
++	print("usb: tx buffer -> %x at %x\n", at, (uint64_t)(uintptr_t)usb_tx_buf);
+ 	print("usb: started\n");
+-	return 1;
++	return 1;       /* even without buffers: the diagnostics need only start_ex and the event pump */
++}
++
++/*
++ * Watch what the USB device controller sees for a while, on the panel: every event, the cable state,
++ * and one retry of the controller (platform init event, stop, start_ex) when no host is there after
++ * six seconds. Returns 1 as soon as the host is connected.
++ */
++static int
++usb_diag_wait(unsigned seconds)
++{
++	uint64_t freq = READ_SYSREG(CNTFRQ_EL0), began = READ_SYSREG(CNTVCT_EL0);
++	uint64_t retried = 0;
++	int last_connected = -1;
++	uint64_t last_status = 0, events = 0;
++
++	print("usb: diag: waiting up to %d s; replug the cable and watch this screen\n", (uint64_t)seconds);
++	for (;;) {
++		uint32_t msg = UsbDeviceEventNoEvent;
++		uint64_t size = 0;
++		usb_device_event_data data;
++		uint64_t el = (READ_SYSREG(CNTVCT_EL0) - began) / freq;
++
++		USB->handle_event(&msg, &size, &data);
++		if (msg != UsbDeviceEventNoEvent) {
++			events++;
++		}
++		if (el >= last_status + 2) {
++			last_status = el;
++			print("usb: diag %d s, connected=%d, events=%d\n", el, (uint64_t)usb_connected, events);
++		}
++		if (msg == UsbDeviceEventDeviceStateChange) {
++			usb_connected = (data.device_state == UsbDeviceStateConnected);
++			print("usb: event: device state %d (%s) at %d s\n", (uint64_t)data.device_state,
++			    usb_connected ? "CONNECTED" : "disconnected", el);
++		} else if (msg == UsbDeviceEventTransferNotification) {
++			print("usb: event: transfer ep %d status %d bytes %d at %d s\n",
++			    (uint64_t)data.transfer.endpoint_index, (uint64_t)data.transfer.status,
++			    (uint64_t)data.transfer.bytes_completed, el);
++		} else if (msg != UsbDeviceEventNoEvent) {
++			print("usb: event %d at %d s\n", (uint64_t)msg, el);
++		}
++		if (last_connected != usb_connected) {
++			if (last_connected != -1) {
++				print("usb: connected=%d at %d s\n", (uint64_t)usb_connected, el);
++			}
++			last_connected = usb_connected;
++		}
++		if (usb_connected) {
++			print("usb: the host is here\n");
++			return 1;
++		}
++		if (retried == 0 && el >= 6) {
++			retried = el;
++			print("usb: no host after %d s: re-initialising the controller\n", el);
++			usb_platform_init_event();
++			print("usb: stop -> %x\n", (uint64_t)(USB->stop != NULL ? USB->stop() : 0xffffffffu));
++			print("usb: start_ex again -> %x\n", (uint64_t)USB->start_ex(&usb_set));
++		}
++		if (el >= seconds) {
++			print("usb: still no host after %d s (connected=%d)\n", el, (uint64_t)usb_connected);
++			return 0;
++		}
++		wdt_pet();
++		BS->stall(100000);
++	}
+ }
+ 
+ /*
+@@ -3984,6 +4759,54 @@ fb_command(char *cmd)
+ 			fb_reply("OKAY", "watchdog test: not petting any more");
+ 			for (;;) {
+ 			}
++		} else if (starts_with(cmd, "oem peek")) {
++			/* "oem peek ADDR [BYTES]": a dump of a register block into the log (oem log fetches it) */
++			const char *p = cmd + 8;
++			uint64_t addr, bytes = 16;
++
++			while (*p == ' ') {
++				p++;
++			}
++			addr = parse_number(p, 16);
++			while (*p != 0 && *p != ' ') {
++				p++;
++			}
++			if (*p != 0) {
++				bytes = parse_number(p + 1, 16);
++			}
++			if (bytes > 256) {
++				bytes = 256;
++			}
++			print("peek %x (%d bytes):", addr, (uint64_t)bytes);
++			for (uint64_t i = 0; i < bytes; i += 4) {
++				uint32_t v = *(volatile uint32_t *)(uintptr_t)(addr + i);
++
++				print(" %x", (uint64_t)v);
++			}
++			print("\n");
++			fb_reply("OKAY", "");
++		} else if (starts_with(cmd, "oem poke")) {
++			/* "oem poke ADDR VALUE": one word written, what it was and what it reads back in the log */
++			const char *p = cmd + 8;
++			uint64_t addr, value, was, now;
++
++			while (*p == ' ') {
++				p++;
++			}
++			addr = parse_number(p, 16);
++			while (*p != 0 && *p != ' ') {
++				p++;
++			}
++			if (*p == 0) {
++				fb_reply("FAIL", "oem poke ADDR VALUE");
++				return;
++			}
++			value = parse_number(p + 1, 16);
++			was = *(volatile uint32_t *)(uintptr_t)addr;
++			*(volatile uint32_t *)(uintptr_t)addr = (uint32_t)value;
++			now = *(volatile uint32_t *)(uintptr_t)addr;
++			print("poke %x: was %x, wrote %x, now %x\n", addr, was, value, now);
++			fb_reply("OKAY", "");
+ 		} else if (starts_with(cmd, "oem memmap")) {
+ 			/* the firmware's memory map into the log (then "oem log" and fetch it) */
+ 			print_memory_map();
+@@ -4047,10 +4870,12 @@ static void
+ usb_command_loop(void)
+ {
+ 	screen_quiet = 1;
++	wdt_set_ms(120000);     /* waiting for a host command is not a hang: the USB command loop pets the watchdog */
+ 	for (;;) {
+ 		char cmd[128];
+ 		int64_t n;
+ 
++		wdt_pet();
+ 		if (!usb_connected) {
+ 			usb_wait(0xff); /* returns on the next cable state change */
+ 			continue;
+@@ -4098,6 +4923,17 @@ fw_cfg_read(void *buf, uint32_t len)
+ 	}
+ }
+ 
++static int
++on_qualcomm_cores(void)
++{
++	/*
++	 * QEMU virt models ARM Ltd's own cores (implementer 0x41), while a phone's cores report
++	 * 0x51. Only a system register is read here, so asking is safe on hardware that has no
++	 * QEMU fw_cfg at all (probing the fw_cfg window there would fault).
++	 */
++	return (READ_SYSREG(MIDR_EL1) >> 24) != 0x41;
++}
++
+ static void
+ ramfb_phone_screen(void)
+ {
+@@ -4345,6 +5181,12 @@ efi_main(efi_handle image, efi_system_table *st)
+ 		SCREEN.stride = GOP->mode->info->pixels_per_scanline * 4;
+ 		if (SCREEN.base == 0xE1000000ULL) {
+ 			PLAT = &platform_redwood;
++		} else if (on_qualcomm_cores()) {
++			/*
++			 * A real phone: the GOP framebuffer is already live and there is no QEMU fw_cfg
++			 * to drive ramfb with, so take the firmware's display as it is.
++			 */
++			PLAT = &platform_ace7p;
+ 		} else {
+ 			ramfb_phone_screen();
+ 		}
+@@ -4353,17 +5195,79 @@ efi_main(efi_handle image, efi_system_table *st)
+ 	print("platform %s\n", PLAT->name);
+ 
+ 	install_exception_hook();
+-	wdt_arm();
+ 
+ 	int have_payload = parse_payload(&pi, 0);
+-	if (have_payload && pi.usb_mode && usb_start()) {
++	if (have_payload && pi.usb_mode) {
++		/* no kernel runs yet, and waiting for a host command is not a hang: arm the watchdog and feed
++		 * it from the command loop, with a long bite time */
++		usb_parse_options(pi.cmdline);
++		wdt_arm();
++		wdt_set_ms(65000);
++		if (usb_start()) {
++			print("\n== USB MODE: looking for the host (events %d, secport %d, reset %d s). ==\n",
++			    (uint64_t)usb_events_mode, (uint64_t)usb_sec_port, usb_reset_after);
++			flush_log();
++			usb_diag_wait(usb_reset_after != 0 ? (unsigned)usb_reset_after : 30);
++			if (!usb_connected && usb_reset_after != 0) {
++				print("\n== USB MODE: no host; cold reset (test image, %d s) ==\n", usb_reset_after);
++				flush_log();
++				BS->stall(1000000);
++				ST->rt->reset_system(0 /* EfiResetCold */, 0, 0, NULL);
++			}
++			print("\n== USB MODE: waiting for the host's commands. Long-press Power 10-15s. ==\n");
++			flush_log();
++			usb_command_loop();
++		}
++		/* no USB device protocol: park, and feed the watchdog so that it does not put the phone
++		 * into its crash-dump mode */
++		print("\n== USB MODE FAILED (no USB device): parked. Long-press Power 10-15s. ==\n");
+ 		flush_log();
+-		usb_command_loop();
++		for (;;) {
++			wdt_pet();
++			BS->stall(1000000);
++		}
+ 	}
+ 
+ 	/* One-shot mode: run the kernel that came with the image, then reset. */
+-	if (have_payload) {
++	if (have_payload && pi.kernel != NULL) {
++		wdt_arm();
++		/*
++		 * Hold the screen before the jump: unless the kernel itself comes up, everything
++		 * printed so far is the only evidence of how far this got, and on a phone the
++		 * panel is the only console.
++		 */
++		print("\n== holding 10 s before the jump so this can be read ==\n");
++		BS->stall(10000000);
+ 		run_kernel(0, 0);
++		/*
++		 * The kernel came back (panic, checkpoint, or an early exception). Do not reset: on
++		 * a phone the screen is the only console, and this report is what says where it
++		 * stopped.
++		 */
++		print("\n== KERNEL RETURNED - holding the screen. Long-press Power 10-15s. ==\n");
++		for (;;) {
++			wdt_pet();
++			BS->stall(1000000);
++		}
++	}
++	if (have_payload && pi.kernel == NULL) {
++		print("\n== payload has no kernel: parked. Long-press Power 10-15s. ==\n");
++		flush_log();
++		for (;;) {
++			wdt_pet();
++			BS->stall(1000000);
++		}
++	}
++	/*
++	 * Self test: hold the screen instead of resetting, so the result stays readable on a
++	 * phone whose only console is its panel.
++	 */
++	if (have_payload && pi.checkpoint == CHECKPOINT_SELFTEST) {
++		print("\n== SELF TEST DONE - holding the screen. Long-press Power 10-15s. ==\n");
++		for (;;) {
++			wdt_pet();
++			BS->stall(1000000);
++		}
+ 	}
+ 	reboot();
+ 	return 0;
