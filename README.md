@@ -20,8 +20,11 @@ is **not** included; see `docs/00-hardware-and-prerequisites.md` for how to obta
 
 * Kernel boots and keeps the panel refreshing (root cause of the original "black screen after ~50 s" was a
   Qualcomm Haven virtual watchdog that was never petted; see `docs/01-screen-watchdog-fix.md`).
-* Boot splash (HakiOS wordmark, progress bar, heartbeat) from ~3 s, then three rotating pages from ~48 s:
-  BOOT COMPLETE / SYSTEM / KERNEL LOG (on-screen console, since there is no USB debug channel).
+* Boot splash (HakiOS wordmark, progress bar, heartbeat) from ~3 s, then four rotating pages from ~48 s:
+  BOOT COMPLETE / SYSTEM / BOOT DETAIL / KERNEL LOG (on-screen console, since there is no USB debug channel).
+* The BOOT and DETAIL pages show **what init actually reported** (self-check counts, failures by name, how long
+  init has been holding), parsed out of the kernel log by `src/kernel/hakios.status.facts.c` -- no userland
+  change needed.
 * Verified stable for 30+ minutes on hardware.
 
 ## Known platform limits (measured, not guessed)

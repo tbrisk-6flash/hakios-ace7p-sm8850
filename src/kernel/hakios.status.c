@@ -1,4 +1,4 @@
-/*
+﻿/*
  * HakiOS's own screen: the boot splash, then a small set of rotating pages once userland is up.
  *
  * There is no graphics stack under this kernel: the framebuffer the phone's own firmware set up is memory, and the
@@ -9,12 +9,14 @@
  *       HakiOS                                              [1] BOOT COMPLETE   (userland running, self-tests, uptime)
  *       OnePlus Ace 7 Pro (PMS110)                          [2] SYSTEM          (kernel version, build date, cores,
  *       SM8850 | Darwin 22.5.0 | 8 cores                                       memory, drivers, uptime)
- *       [###############...........]  62%                   [3] LOG             (the last lines the kernel console
- *             starting HakiOS ...                                             printed -- a screen console, which is
+ *       [###############...........]  62%                   [3] DETAIL          (S1..S10 self-test stages, ok/...)
+ *             starting HakiOS ...                          [4] LOG             (the last lines the kernel console
+ *                                                                             printed -- a screen console, which is
  *                                                                             the only one this phone has)
  *
- * Page [1]'s dot blinks once a second and page [3]'s log keeps growing while userland runs: a machine that has
- * stopped is visible as a frozen page.
+ * Page [1]'s dot blinks once a second, page [1] and [3] show what init actually reported (parsed out of the log by
+ * hakios.status.facts.c), and page [4]'s log keeps growing while userland runs: a machine that has stopped is
+ * visible as a frozen page.
  *
  * While a page is up the console's text output is suppressed from the screen (hakios_status_mode: vcputc_options in
  * osfmk/console/video_console.c) but every character is still handed to hakios_log_char() below, so the log page
@@ -47,7 +49,7 @@ int hakios_status_mode = 0;
 /* framebuffer pixel, as the video console's colour table stores them (BGRX) */
 #define PX(r, g, b) ((uint32_t)(b) | ((uint32_t)(g) << 8) | ((uint32_t)(r) << 16))
 
-#define PAGES                   3
+#define PAGES                   4
 static thread_call_t status_call;
 static uint64_t status_after = 48;      /* seconds: the pages */
 static uint64_t splash_after = 3;       /* seconds: the boot splash (0 = no splash, keep the log) */
@@ -79,6 +81,9 @@ hakios_log_char(char c)
 		log_written++;
 	}
 }
+
+/* ---- the boot facts the pages read out of that log -------------------------------------------- */
+#include "hakios.status.facts.c"
 
 /* ---- drawing, straight into the framebuffer ----------------------------------------------------- */
 static inline void
@@ -231,29 +236,83 @@ uptime_text(char *out, size_t size, uint64_t uptime)
 	    (unsigned int)((uptime / 60) % 60), (unsigned int)(uptime % 60));
 }
 
+/* "userland: running (holding)" once init says so, "starting" before that */
+static void
+userland_line(char *out, size_t size)
+{
+	if (boot_facts.holding) {
+		if (boot_facts.alive > 0) {
+			snprintf(out, size, "userland: running %d s", boot_facts.alive);
+		} else {
+			snprintf(out, size, "userland: running (pid 1)");
+		}
+	} else {
+		snprintf(out, size, "userland: starting");
+	}
+}
+
+/* "self-tests: 41/42 passed", "self-tests: all 42 passed", "self-tests: not run yet" */
+static void
+selftest_line(char *out, size_t size)
+{
+	if (!boot_facts.have_summary) {
+		snprintf(out, size, "self-tests: not run yet");
+		return;
+	}
+	if (boot_facts.failed == 0) {
+		snprintf(out, size, "self-tests: all %u passed", boot_facts.checks);
+	} else {
+		snprintf(out, size, "self-tests: %u/%u passed", boot_facts.checks - boot_facts.failed,
+		    boot_facts.checks);
+	}
+}
+
 /* ---- page 1: boot complete ----------------------------------------------------------------------- */
 static void
 draw_boot_page(uint64_t uptime)
 {
 	unsigned int w = vinfo.v_width, h = vinfo.v_height;
 	char line[160], pline[80];
+	int ok = !boot_facts.have_summary || boot_facts.failed == 0;
+	int y;
+
+	boot_facts_refresh();
 
 	platform_line(pline, sizeof(pline));
 	draw_header(pline, NULL);
 
 	fb_fill(w / 8, h / 2 - 170, w - w / 4, 3, PX(40, 55, 65));
-	fb_text_center(h / 2 - 110, 5, PX(255, 255, 255), "BOOT COMPLETE");      /* 80 px tall */
-	fb_text_center(h / 2 + 10, 3, PX(0, 220, 140), "userland: running");
-	fb_text_center(h / 2 + 76, 3, PX(0, 220, 140), "self-tests: passed");
-	if (status_extra[0] != '\0') {
-		fb_text_center(h / 2 + 142, 2, PX(200, 205, 215), status_extra);
+	if (ok) {
+		fb_text_center(h / 2 - 110, 5, PX(255, 255, 255), "BOOT COMPLETE");
+	} else {
+		fb_text_center(h / 2 - 110, 5, PX(255, 150, 90), "BOOT INCOMPLETE");
+	}
+
+	userland_line(line, sizeof(line));
+	fb_text_center(h / 2 + 10, 3, boot_facts.holding ? PX(0, 220, 140) : PX(220, 190, 90), line);
+	selftest_line(line, sizeof(line));
+	fb_text_center(h / 2 + 76, 3, ok ? PX(0, 220, 140) : PX(230, 120, 90), line);
+
+	/* failures, if any, right under the self-test line */
+	y = h / 2 + 130;
+	if (boot_facts.failed_shown > 0) {
+		for (int i = 0; i < boot_facts.failed_shown; i++) {
+			snprintf(line, sizeof(line), "- %s", boot_facts.failed_names[i]);
+			fb_text_center(y, 2, PX(230, 120, 90), line);
+			y += 28;
+		}
+	} else if (status_extra[0] != '\0') {
+		fb_text_center(y, 2, PX(200, 205, 215), status_extra);
+		y += 28;
 	} else {
 		snprintf(line, sizeof(line), "drivers: %s", hakios_drivers());
 		if (strlen(line) * FONT_W * 2 < w - 40) {
-			fb_text_center(h / 2 + 142, 2, PX(120, 130, 145), line);
+			fb_text_center(y, 2, PX(120, 130, 145), line);
+			y += 28;
 		}
 	}
 
+	/* the real uptime of the kernel, and how long init has been holding */
 	uptime_text(line, sizeof(line), uptime);
 	fb_text_center(h - h / 3, 4, PX(205, 215, 225), line);
 	if (uptime & 1) {
@@ -375,6 +434,50 @@ draw_log_page(__unused uint64_t uptime)
 	fb_text_center(h - h / 14, 2, PX(90, 100, 115), "press power to restart");
 }
 
+/* ---- page 4: boot detail (one line per self-test stage) ------------------------------------------ */
+static void
+draw_detail_page(uint64_t uptime)
+{
+	unsigned int w = vinfo.v_width, h = vinfo.v_height;
+	static const char *names[] = {
+		"system information", "mount writable", "restore var",
+		"files", "writable", "memory", "processes",
+		"dynamic loader", "devices", "time",
+	};
+	char line[120], pline[80];
+	int y;
+
+	boot_facts_refresh();
+	platform_line(pline, sizeof(pline));
+	draw_header(pline, "boot detail");
+
+	y = h / 3;
+	for (unsigned i = 0; i < 10; i++) {
+		int done = (boot_facts.stage_done >> i) & 1;
+
+		snprintf(line, sizeof(line), "S%-2u  %-22s  %s", i + 1, names[i], done ? "ok" : "...");
+		fb_text_center(y, 2, done ? PX(0, 220, 140) : PX(120, 130, 145), line);
+		y += 32;
+	}
+	y += 20;
+	if (boot_facts.have_summary) {
+		snprintf(line, sizeof(line), "%u checks, %u failed", boot_facts.checks, boot_facts.failed);
+		fb_text_center(y, 3, boot_facts.failed ? PX(230, 120, 90) : PX(0, 220, 140), line);
+		y += 46;
+	} else {
+		fb_text_center(y, 2, PX(150, 160, 170), "self-tests still running");
+		y += 34;
+	}
+	userland_line(line, sizeof(line));
+	fb_text_center(y, 2, PX(190, 200, 210), line);
+	y += 32;
+	uptime_text(line, sizeof(line), uptime);
+	fb_text_center(y, 2, PX(150, 160, 170), line);
+
+	draw_page_dots(3);
+	fb_text_center(h - h / 14, 2, PX(90, 100, 115), "press power to restart");
+}
+
 static void
 draw_page(uint64_t uptime, int page)
 {
@@ -384,6 +487,9 @@ draw_page(uint64_t uptime, int page)
 		break;
 	case 1:
 		draw_system_page(uptime);
+		break;
+	case 2:
+		draw_detail_page(uptime);
 		break;
 	default:
 		draw_log_page(uptime);
@@ -495,4 +601,5 @@ status_init(void)
 	    splash_after, status_after, page_cycle);
 }
 STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, status_init);
+
 
