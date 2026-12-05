@@ -52,6 +52,25 @@ cd Mu-Silicium && python3 build_uefi.py -d ace7p -r RELEASE   # produces Mu-ace7
 
 Flash-free test: `fastboot boot Mu-ace7p.img`. Exit from HakiOS: hold power 10–15 s.
 
+## Prebuilt test image
+
+`images/hakios-ace7p-k85-pages.img` (8.5 MB, SHA-256 in `images/SHA256`) is the last hardware-verified
+image: HakiOS boot splash (~3 s) then three rotating pages (~48 s): BOOT COMPLETE / SYSTEM / KERNEL LOG.
+
+Test without writing anything to the phone:
+
+```sh
+fastboot boot images/hakios-ace7p-k85-pages.img
+```
+
+Hold power 10-15 s to leave it.
+
+**Licence note.** This image embeds the phone's own UEFI firmware build (Project Silicium with Qualcomm and
+OnePlus vendor binaries) needed to boot on the device. It is provided for personal testing on a device you
+own; those vendor components are not covered by this repository's licence and must not be redistributed
+commercially. If that matters to you, keep the repository private or publish only the sources and attach the
+image as a release asset.
+
 ## Layout
 
 ```
